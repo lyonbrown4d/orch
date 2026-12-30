@@ -1,13 +1,12 @@
 package cmd
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
-	lgtable "github.com/charmbracelet/lipgloss/table"
+	"charm.land/lipgloss/v2"
+	lgtable "charm.land/lipgloss/v2/table"
 
 	"github.com/arcgolabs/collectionx/list"
 
@@ -122,7 +121,7 @@ func formatBytes(v uint64) string {
 }
 
 func writeLine(s string) error {
-	if _, err := fmt.Fprintln(os.Stdout, s); err != nil {
+	if _, err := lipgloss.Fprintln(os.Stdout, s); err != nil {
 		return oopsx.B("cli").Wrapf(err, "write terminal output")
 	}
 	return nil

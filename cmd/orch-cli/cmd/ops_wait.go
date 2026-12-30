@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/pterm/pterm"
 
 	"github.com/lyonbrown4d/orch/internal/api"

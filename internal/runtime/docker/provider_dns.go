@@ -2,9 +2,10 @@ package docker
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/arcgolabs/collectionx/list"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
 	"github.com/lyonbrown4d/orch/pkg/oopsx"
@@ -16,18 +17,23 @@ type workloadDNSResolver interface {
 }
 
 // ApplyWorkloadDNS injects orch DNS resolver settings into Docker host config.
-func ApplyWorkloadDNS(hostCfg *container.HostConfig, resolver workloadDNSResolver, namespace string) {
+func ApplyWorkloadDNS(hostCfg *container.HostConfig, resolver workloadDNSResolver, namespace string) error {
 	if hostCfg == nil || resolver == nil {
-		return
+		return nil
 	}
 	nameserver, ok := resolver.WorkloadNameserver()
 	if !ok {
-		return
+		return nil
 	}
-	hostCfg.DNS = []string{nameserver}
+	addr, err := netip.ParseAddr(nameserver)
+	if err != nil {
+		return oopsx.B("runtime", "docker").Wrapf(err, "parse workload nameserver")
+	}
+	hostCfg.DNS = []netip.Addr{addr}
 	if search := resolver.WorkloadSearchDomains(namespace); search.Len() > 0 {
 		hostCfg.DNSSearch = search.Values()
 	}
+	return nil
 }
 
 func (p *Provider) recordDockerWorkloadDNS(ctx context.Context, meta deployv1.Metadata, w deployv1.Workload, name string, inspect container.InspectResponse) error {
@@ -46,8 +52,8 @@ func primaryIPv4(ns *container.NetworkSettings) string {
 		return ""
 	}
 	for _, nw := range ns.Networks {
-		if nw != nil && nw.IPAddress != "" {
-			return nw.IPAddress
+		if nw != nil && nw.IPAddress.Unmap().Is4() {
+			return nw.IPAddress.Unmap().String()
 		}
 	}
 	return ""

@@ -9,7 +9,7 @@ import (
 
 	"github.com/arcgolabs/collectionx/list"
 	"github.com/arcgolabs/collectionx/set"
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
@@ -151,7 +151,7 @@ func waitSandboxIP(ctx context.Context, runtime runtimeapi.RuntimeServiceClient,
 	if err == nil {
 		return ip, nil
 	}
-	if errors.Is(err, errSandboxIPPending) {
+	if errors.Is(err, backoff.ErrExhausted) && errors.Is(err, errSandboxIPPending) {
 		return "", oopsx.B("runtime", "containerd").Errorf("timeout waiting for sandbox ip")
 	}
 	return "", oopsx.B("runtime", "containerd").Wrapf(err, "containerd CRI sandbox status")

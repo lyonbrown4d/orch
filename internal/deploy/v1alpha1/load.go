@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/lyonbrown4d/orch/pkg/oopsx"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // ParseAppYAML parses a canonical deploy YAML document into an App.
@@ -31,7 +31,7 @@ import (
 // and applies the same defaults as [LoadAppFile].
 func ParseAppYAML(data []byte) (*App, error) {
 	var app App
-	if err := yaml.Unmarshal(data, &app); err != nil {
+	if err := yaml.Load(data, &app); err != nil {
 		return nil, oopsx.B("deploy").Wrapf(err, "parse app yaml")
 	}
 	defaultAppMeta(&app)

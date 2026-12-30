@@ -1,5 +1,5 @@
-# Dev environment for orch (align with go.mod go 1.27+).
-FROM golang:1.27-bookworm
+# Dev environment for orch (align with go.mod go 1.27.5+).
+FROM golang:1.27.5-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
 	git \

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
 	"github.com/lyonbrown4d/orch/internal/runtime/runtimeinfo"
@@ -24,19 +24,19 @@ func (p *Provider) Status(ctx context.Context, meta deployv1.Metadata, workloadN
 	}
 	defer p.closeDockerClient(cli)
 
-	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true, Filters: workloadContainerFilters(meta, workloadName)})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: workloadContainerFilters(meta, workloadName)})
 	if err != nil {
 		return runtimeinfo.Status{}, oopsx.B("runtime", p.runtime()).Wrapf(err, "docker list containers")
 	}
 	out := stoppedDockerStatus(workloadName, string(p.Kind()))
-	if len(containers) == 0 {
+	if len(containers.Items) == 0 {
 		return out, nil
 	}
-	inspect, err := cli.ContainerInspect(ctx, containers[0].ID)
+	inspect, err := cli.ContainerInspect(ctx, containers.Items[0].ID, client.ContainerInspectOptions{})
 	if err != nil {
 		return runtimeinfo.Status{}, oopsx.B("runtime", p.runtime()).Wrapf(err, "docker inspect container")
 	}
-	applyDockerInspectStatus(&out, inspect)
+	applyDockerInspectStatus(&out, inspect.Container)
 	return out, nil
 }
 
@@ -64,7 +64,7 @@ func dockerContainerStateStatus(state *container.State) string {
 	if state.Running {
 		return "running"
 	}
-	return strings.TrimSpace(state.Status)
+	return strings.TrimSpace(string(state.Status))
 }
 
 func parseDockerStartedAt(value string) (time.Time, bool) {
@@ -82,27 +82,27 @@ func (p *Provider) Logs(ctx context.Context, meta deployv1.Metadata, workloadNam
 	}
 	defer p.closeDockerClient(cli)
 
-	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true, Filters: workloadContainerFilters(meta, workloadName)})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: workloadContainerFilters(meta, workloadName)})
 	if err != nil {
 		return runtimeinfo.LogResult{}, oopsx.B("runtime", p.runtime()).Wrapf(err, "docker list containers")
 	}
-	if len(containers) == 0 {
+	if len(containers.Items) == 0 {
 		return runtimeinfo.LogResult{}, oopsx.B("runtime", p.runtime()).Errorf("docker container for workload %q not found", workloadName)
 	}
-	content, err := p.readDockerLogs(ctx, cli, containers[0].ID, opts)
+	content, err := p.readDockerLogs(ctx, cli, containers.Items[0].ID, opts)
 	if err != nil {
 		return runtimeinfo.LogResult{}, err
 	}
 	return runtimeinfo.LogResult{
 		Name:    strings.TrimSpace(workloadName),
 		Runtime: p.Kind(),
-		Source:  containers[0].ID,
+		Source:  containers.Items[0].ID,
 		Content: content,
 	}, nil
 }
 
 func (p *Provider) readDockerLogs(ctx context.Context, cli *client.Client, containerID string, opts runtimeinfo.LogOptions) (string, error) {
-	reader, err := cli.ContainerLogs(ctx, containerID, container.LogsOptions{
+	reader, err := cli.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Tail:       strconv.Itoa(runtimeinfo.NormalizeTailLines(opts.Tail)),
@@ -148,7 +148,7 @@ func (p *Provider) newDockerClient() (*client.Client, error) {
 }
 
 func defaultDockerClient() (*client.Client, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, oopsx.B("runtime", "docker").Wrapf(err, "docker client from env")
 	}

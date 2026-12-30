@@ -2,15 +2,11 @@ package docker
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
 	"github.com/lyonbrown4d/orch/internal/dnssvc"
@@ -58,26 +54,21 @@ func (p *Provider) runtime() string {
 	return string(p.Kind())
 }
 
-func workloadContainerFilters(meta deployv1.Metadata, workloadName string) filters.Args {
-	return filters.NewArgs(
-		filters.Arg("label", "orch.io/app="+strings.TrimSpace(meta.Name)),
-		filters.Arg("label", "orch.io/namespace="+workloadmeta.NamespaceOrDefault(meta.Namespace)),
-		filters.Arg("label", "orch.io/workload="+strings.TrimSpace(workloadName)),
+func workloadContainerFilters(meta deployv1.Metadata, workloadName string) client.Filters {
+	return make(client.Filters).Add("label",
+		"orch.io/app="+strings.TrimSpace(meta.Name),
+		"orch.io/namespace="+workloadmeta.NamespaceOrDefault(meta.Namespace),
+		"orch.io/workload="+strings.TrimSpace(workloadName),
 	)
 }
 
 func (p *Provider) drainDockerImagePull(ctx context.Context, cli *client.Client, ref string) error {
-	pull, err := cli.ImagePull(ctx, ref, image.PullOptions{})
+	pull, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
 	if err != nil {
 		return oopsx.B("runtime", "docker").Wrapf(err, "docker pull %q", ref)
 	}
-	defer func() {
-		if closeErr := pull.Close(); closeErr != nil {
-			p.logger.Warn("docker pull reader close", "error", closeErr)
-		}
-	}()
-	if _, copyErr := io.Copy(io.Discard, pull); copyErr != nil {
-		return oopsx.B("runtime", "docker").Wrapf(copyErr, "docker pull drain %q", ref)
+	if err := pull.Wait(ctx); err != nil {
+		return oopsx.B("runtime", "docker").Wrapf(err, "docker pull %q", ref)
 	}
 	return nil
 }
@@ -94,13 +85,14 @@ func (p *Provider) ensureDockerImage(ctx context.Context, cli *client.Client, re
 }
 
 func (p *Provider) prepareExistingDockerContainer(ctx context.Context, cli *client.Client, meta deployv1.Metadata, w deployv1.Workload, name string) (bool, error) {
-	inspect, err := cli.ContainerInspect(ctx, name)
+	result, err := cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
 		if cerrdefs.IsNotFound(err) {
 			return false, nil
 		}
 		return false, oopsx.B("runtime", "docker").Wrapf(err, "docker inspect existing container %q", name)
 	}
+	inspect := result.Container
 	labels := map[string]string{}
 	if inspect.Config != nil {
 		labels = inspect.Config.Labels
@@ -116,7 +108,7 @@ func (p *Provider) prepareExistingDockerContainer(ctx context.Context, cli *clie
 		p.logger.Info("docker workload already running", "container", name, "workload", w.Name)
 		return true, nil
 	}
-	if err := cli.ContainerRemove(ctx, inspect.ID, container.RemoveOptions{Force: true}); err != nil {
+	if _, err := cli.ContainerRemove(ctx, inspect.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 		return false, oopsx.B("runtime", "docker").Wrapf(err, "docker remove stale container %q", name)
 	}
 	p.logger.Info("docker stale workload container removed", "container", name, "workload", w.Name)
@@ -149,19 +141,19 @@ func (p *Provider) Stop(ctx context.Context, meta deployv1.Metadata, workloadNam
 	defer p.closeDockerClient(cli)
 
 	ns := workloadmeta.NamespaceOrDefault(meta.Namespace)
-	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true, Filters: workloadContainerFilters(meta, workloadName)})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: workloadContainerFilters(meta, workloadName)})
 	if err != nil {
 		return oopsx.B("runtime", "docker").Wrapf(err, "docker list containers")
 	}
-	if len(containers) == 0 {
+	if len(containers.Items) == 0 {
 		if rmErr := p.dns.RemoveWorkloadA(ctx, meta.Namespace, workloadName); rmErr != nil {
 			p.logger.Warn("dns remove workload record", "error", rmErr)
 		}
 		p.logger.Debug("docker stop: no container for workload", "workload", workloadName, "namespace", ns)
 		return nil
 	}
-	id := containers[0].ID
-	if err := cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); err != nil {
+	id := containers.Items[0].ID
+	if _, err := cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
 		return oopsx.B("runtime", "docker").Wrapf(err, "docker remove container")
 	}
 	if err := p.dns.RemoveWorkloadA(ctx, meta.Namespace, workloadName); err != nil {

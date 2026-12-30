@@ -3,17 +3,18 @@ package docker
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/arcgolabs/collectionx/list"
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/docker/docker/api/types/container"
-	dockermount "github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	dockermount "github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
 	"github.com/lyonbrown4d/orch/internal/runtime/runconfig"
@@ -28,6 +29,9 @@ func (p *Provider) deployWorkloadContainer(ctx context.Context, cli *client.Clie
 	if err != nil {
 		return err
 	}
+	if portErr := ApplyEndpointPorts(ctrCfg, hostCfg, w); portErr != nil {
+		return portErr
+	}
 
 	_, err = backoff.Retry(ctx, func() (struct{}, error) {
 		return p.deployWorkloadContainerOnce(ctx, cli, meta, w, name, ctrCfg, hostCfg)
@@ -39,7 +43,7 @@ func (p *Provider) deployWorkloadContainer(ctx context.Context, cli *client.Clie
 }
 
 func dockerContainerConfig(meta deployv1.Metadata, w deployv1.Workload, ref string) *container.Config {
-	cfg := &container.Config{
+	return &container.Config{
 		Image:      ref,
 		Entrypoint: w.Run.Exec.Command,
 		Cmd:        w.Run.Exec.Args,
@@ -47,16 +51,15 @@ func dockerContainerConfig(meta deployv1.Metadata, w deployv1.Workload, ref stri
 		WorkingDir: strings.TrimSpace(w.Run.Cwd),
 		Labels:     ContainerLabels(meta, w),
 	}
-	ApplyEndpointExposes(cfg, w)
-	return cfg
 }
 
 func (p *Provider) dockerHostConfig(meta deployv1.Metadata, w deployv1.Workload) (*container.HostConfig, error) {
 	hostCfg := &container.HostConfig{}
 	applyDockerResources(hostCfg, w)
 	applyDockerOptions(hostCfg, w)
-	ApplyEndpointPortBindings(hostCfg, w)
-	ApplyWorkloadDNS(hostCfg, p.dns, meta.Namespace)
+	if err := ApplyWorkloadDNS(hostCfg, p.dns, meta.Namespace); err != nil {
+		return nil, err
+	}
 	localMounts, err := runconfig.LocalMounts("", meta, w)
 	if err != nil {
 		return nil, oopsx.B("runtime", "docker").Wrapf(err, "resolve local mounts")
@@ -65,46 +68,55 @@ func (p *Provider) dockerHostConfig(meta deployv1.Metadata, w deployv1.Workload)
 	return hostCfg, nil
 }
 
-func dockerEndpointPort(endpoint deployv1.Endpoint) nat.Port {
+// ApplyEndpointPorts exposes all endpoints and publishes those with a host port.
+func ApplyEndpointPorts(cfg *container.Config, hostCfg *container.HostConfig, w deployv1.Workload) error {
+	if cfg.ExposedPorts == nil && len(w.Endpoints) != 0 {
+		cfg.ExposedPorts = make(network.PortSet, len(w.Endpoints))
+	}
+	for _, endpoint := range w.Endpoints {
+		port, err := dockerEndpointPort(endpoint)
+		if err != nil {
+			return err
+		}
+		cfg.ExposedPorts[port] = struct{}{}
+		if endpoint.HostPort <= 0 {
+			continue
+		}
+		if bindErr := bindEndpointPort(hostCfg, port, endpoint); bindErr != nil {
+			return bindErr
+		}
+	}
+	return nil
+}
+
+func dockerEndpointPort(endpoint deployv1.Endpoint) (network.Port, error) {
 	proto := "tcp"
 	if endpoint.Protocol == deployv1.ProtoUDP {
 		proto = "udp"
 	}
-	return nat.Port(strconv.Itoa(endpoint.Port) + "/" + proto)
+	port, err := network.ParsePort(strconv.Itoa(endpoint.Port) + "/" + proto)
+	if err != nil {
+		return network.Port{}, oopsx.B("runtime", "docker").Wrapf(err, "parse endpoint %q port", endpoint.Name)
+	}
+	return port, nil
 }
 
-// ApplyEndpointExposes records workload endpoints in Docker container metadata.
-func ApplyEndpointExposes(cfg *container.Config, w deployv1.Workload) {
-	if cfg == nil || len(w.Endpoints) == 0 {
-		return
+func bindEndpointPort(hostCfg *container.HostConfig, port network.Port, endpoint deployv1.Endpoint) error {
+	binding := network.PortBinding{HostPort: strconv.Itoa(endpoint.HostPort)}
+	if ip := strings.TrimSpace(endpoint.HostIP); ip != "" {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			return oopsx.B("runtime", "docker").Wrapf(err, "parse endpoint %q host IP", endpoint.Name)
+		}
+		binding.HostIP = addr
 	}
-	if cfg.ExposedPorts == nil {
-		cfg.ExposedPorts = nat.PortSet{}
+	if hostCfg.PortBindings == nil {
+		hostCfg.PortBindings = network.PortMap{}
 	}
-	for _, endpoint := range w.Endpoints {
-		cfg.ExposedPorts[dockerEndpointPort(endpoint)] = struct{}{}
-	}
+	hostCfg.PortBindings[port] = append(hostCfg.PortBindings[port], binding)
+	return nil
 }
 
-// ApplyEndpointPortBindings publishes endpoint ports on the Docker host when hostPort is set.
-func ApplyEndpointPortBindings(hostCfg *container.HostConfig, w deployv1.Workload) {
-	if hostCfg == nil || len(w.Endpoints) == 0 {
-		return
-	}
-	for _, endpoint := range w.Endpoints {
-		if endpoint.HostPort <= 0 {
-			continue
-		}
-		if hostCfg.PortBindings == nil {
-			hostCfg.PortBindings = nat.PortMap{}
-		}
-		port := dockerEndpointPort(endpoint)
-		hostCfg.PortBindings[port] = append(hostCfg.PortBindings[port], nat.PortBinding{
-			HostIP:   strings.TrimSpace(endpoint.HostIP),
-			HostPort: strconv.Itoa(endpoint.HostPort),
-		})
-	}
-}
 func applyDockerResources(hostCfg *container.HostConfig, w deployv1.Workload) {
 	if w.Resources == nil {
 		return
@@ -177,7 +189,7 @@ func (p *Provider) createDockerContainer(
 	ctrCfg *container.Config,
 	hostCfg *container.HostConfig,
 ) (string, error) {
-	createResp, err := cli.ContainerCreate(ctx, ctrCfg, hostCfg, nil, nil, name)
+	createResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: ctrCfg, HostConfig: hostCfg, Name: name})
 	if err == nil {
 		return createResp.ID, nil
 	}
@@ -204,7 +216,7 @@ func (p *Provider) createDockerContainerAfterConflict(
 		if ready {
 			return "", nil
 		}
-		createResp, err := cli.ContainerCreate(ctx, ctrCfg, hostCfg, nil, nil, name)
+		createResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: ctrCfg, HostConfig: hostCfg, Name: name})
 		if err == nil {
 			return createResp.ID, nil
 		}
@@ -225,22 +237,22 @@ func isDockerMarkedForRemoval(err error) bool {
 
 func (p *Provider) dockerRunAfterCreate(ctx context.Context, cli *client.Client, meta deployv1.Metadata, w deployv1.Workload, name, containerID string) error {
 	removeFailed := func(stage string, cleanupErr error) {
-		if rmErr := cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true}); rmErr != nil {
+		if _, rmErr := cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true}); rmErr != nil {
 			p.logger.Warn("docker: remove container after failure", "stage", stage, "remove_error", rmErr, "cause", cleanupErr)
 		}
 	}
 
-	if startErr := cli.ContainerStart(ctx, containerID, container.StartOptions{}); startErr != nil {
+	if _, startErr := cli.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); startErr != nil {
 		removeFailed("start", startErr)
 		return oopsx.B("runtime", "docker").Wrapf(startErr, "docker start %q", containerID)
 	}
 
-	inspect, err := cli.ContainerInspect(ctx, containerID)
+	inspect, err := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if err != nil {
 		removeFailed("inspect", err)
 		return oopsx.B("runtime", "docker").Wrapf(err, "docker inspect after start")
 	}
-	if err := p.recordDockerWorkloadDNS(ctx, meta, w, name, inspect); err != nil {
+	if err := p.recordDockerWorkloadDNS(ctx, meta, w, name, inspect.Container); err != nil {
 		removeFailed("record_dns", err)
 		return err
 	}

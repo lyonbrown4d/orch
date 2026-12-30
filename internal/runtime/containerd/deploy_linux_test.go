@@ -4,6 +4,7 @@ package containerd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -63,6 +64,18 @@ func (f *fakeCRIRuntime) RemoveContainer(_ context.Context, req *runtimeapi.Remo
 
 func (f *fakeCRIRuntime) ListPodSandbox(context.Context, *runtimeapi.ListPodSandboxRequest, ...grpc.CallOption) (*runtimeapi.ListPodSandboxResponse, error) {
 	return &runtimeapi.ListPodSandboxResponse{Items: f.sandboxes}, nil
+}
+
+func (f *fakeCRIRuntime) PodSandboxStatus(context.Context, *runtimeapi.PodSandboxStatusRequest, ...grpc.CallOption) (*runtimeapi.PodSandboxStatusResponse, error) {
+	return &runtimeapi.PodSandboxStatusResponse{}, nil
+}
+
+func TestWaitSandboxIPPreservesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := waitSandboxIP(ctx, &fakeCRIRuntime{}, "pending"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation while waiting for IP, got %v", err)
+	}
 }
 
 func (f *fakeCRIRuntime) StopPodSandbox(_ context.Context, req *runtimeapi.StopPodSandboxRequest, _ ...grpc.CallOption) (*runtimeapi.StopPodSandboxResponse, error) {

@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
 	"github.com/lyonbrown4d/orch/internal/dnssvc"
@@ -31,13 +31,13 @@ func NewProvider(logger *slog.Logger, dns *dnssvc.Service) *Provider {
 func newPodmanClient() (*client.Client, error) {
 	host := strings.TrimSpace(os.Getenv("PODMAN_HOST"))
 	if host != "" {
-		cli, err := client.NewClientWithOpts(client.WithHost(host), client.WithAPIVersionNegotiation())
+		cli, err := client.New(client.WithHost(host))
 		if err != nil {
 			return nil, oopsx.B("runtime", "podman").Wrapf(err, "podman client for host %q", host)
 		}
 		return cli, nil
 	}
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, oopsx.B("runtime", "podman").Wrapf(err, "podman client from env")
 	}

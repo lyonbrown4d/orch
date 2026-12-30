@@ -1,10 +1,13 @@
 package docker_test
 
 import (
+	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/arcgolabs/collectionx/list"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 
 	deployv1 "github.com/lyonbrown4d/orch/internal/deploy/v1alpha1"
 	runtimedocker "github.com/lyonbrown4d/orch/internal/runtime/docker"
@@ -73,9 +76,11 @@ func (fakeWorkloadDNS) WorkloadSearchDomains(namespace string) *list.List[string
 
 func TestApplyWorkloadDNS(t *testing.T) {
 	hostCfg := &container.HostConfig{}
-	runtimedocker.ApplyWorkloadDNS(hostCfg, fakeWorkloadDNS{}, "demo")
+	if err := runtimedocker.ApplyWorkloadDNS(hostCfg, fakeWorkloadDNS{}, "demo"); err != nil {
+		t.Fatal(err)
+	}
 
-	if len(hostCfg.DNS) != 1 || hostCfg.DNS[0] != "172.17.0.1" {
+	if len(hostCfg.DNS) != 1 || hostCfg.DNS[0].String() != "172.17.0.1" {
 		t.Fatalf("DNS = %#v", hostCfg.DNS)
 	}
 	wantSearch := []string{"demo.svc.orch.local", "svc.orch.local", "orch.local"}
@@ -117,25 +122,30 @@ func TestApplyEndpointPorts(t *testing.T) {
 	ctrCfg := &container.Config{}
 	hostCfg := &container.HostConfig{}
 
-	runtimedocker.ApplyEndpointExposes(ctrCfg, workload)
-	runtimedocker.ApplyEndpointPortBindings(hostCfg, workload)
-
-	if _, ok := ctrCfg.ExposedPorts["80/tcp"]; !ok {
-		t.Fatalf("ExposedPorts = %#v", ctrCfg.ExposedPorts)
+	if err := runtimedocker.ApplyEndpointPorts(ctrCfg, hostCfg, workload); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := ctrCfg.ExposedPorts["53/udp"]; !ok {
-		t.Fatalf("ExposedPorts = %#v", ctrCfg.ExposedPorts)
+	for _, port := range []string{"80/tcp", "53/udp", "9090/tcp"} {
+		if _, ok := ctrCfg.ExposedPorts[network.MustParsePort(port)]; !ok {
+			t.Fatalf("missing %s in ExposedPorts = %#v", port, ctrCfg.ExposedPorts)
+		}
 	}
-	if _, ok := ctrCfg.ExposedPorts["9090/tcp"]; !ok {
-		t.Fatalf("ExposedPorts = %#v", ctrCfg.ExposedPorts)
-	}
-	if got := hostCfg.PortBindings["80/tcp"]; len(got) != 1 || got[0].HostIP != "127.0.0.1" || got[0].HostPort != "8080" {
+	http := []network.PortBinding{{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "8080"}}
+	if got := hostCfg.PortBindings[network.MustParsePort("80/tcp")]; !slices.Equal(got, http) {
 		t.Fatalf("80/tcp bindings = %#v", got)
 	}
-	if got := hostCfg.PortBindings["53/udp"]; len(got) != 1 || got[0].HostPort != "5353" {
+	if got := hostCfg.PortBindings[network.MustParsePort("53/udp")]; !slices.Equal(got, []network.PortBinding{{HostPort: "5353"}}) {
 		t.Fatalf("53/udp bindings = %#v", got)
 	}
-	if _, ok := hostCfg.PortBindings["9090/tcp"]; ok {
+	if _, ok := hostCfg.PortBindings[network.MustParsePort("9090/tcp")]; ok {
 		t.Fatalf("unexpected internal binding: %#v", hostCfg.PortBindings)
+	}
+}
+
+func TestApplyEndpointPortsRejectsInvalidHostIP(t *testing.T) {
+	workload := deployv1.Workload{Endpoints: []deployv1.Endpoint{{Port: 80, HostPort: 8080, HostIP: "bad-ip"}}}
+	host := &container.HostConfig{}
+	if err := runtimedocker.ApplyEndpointPorts(&container.Config{}, host, workload); err == nil || len(host.PortBindings) != 0 {
+		t.Fatalf("invalid host IP should fail without publishing, got %v, %v", err, host.PortBindings)
 	}
 }

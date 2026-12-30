@@ -7,7 +7,7 @@ import (
 
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/lyonbrown4d/orch/cmd/orch-cli/cliapp"
 	"github.com/lyonbrown4d/orch/internal/deploy/composeimport"
@@ -75,9 +75,11 @@ func writeComposeImportApp(app any, jsonOut bool) error {
 		}
 		return nil
 	}
-	enc := yaml.NewEncoder(os.Stdout)
-	enc.SetIndent(2)
-	if err := enc.Encode(app); err != nil {
+	enc, err := yaml.NewDumper(os.Stdout, yaml.WithIndent(2))
+	if err != nil {
+		return oopsx.B("cli").Wrapf(err, "create YAML dumper")
+	}
+	if err := enc.Dump(app); err != nil {
 		return oopsx.B("cli").Wrapf(err, "encode YAML")
 	}
 	if err := enc.Close(); err != nil {

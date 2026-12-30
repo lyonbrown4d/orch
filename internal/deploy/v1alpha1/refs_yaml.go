@@ -3,7 +3,7 @@ package v1alpha1
 import (
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/lyonbrown4d/orch/pkg/oopsx"
 )
@@ -21,7 +21,7 @@ func (r *WorkloadRef) UnmarshalYAML(value *yaml.Node) error {
 		}
 		*r = WorkloadRef(a)
 		return nil
-	case yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
+	case yaml.StreamNode, yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
 		return oopsx.B("deploy").Errorf("invalid workload ref (unsupported YAML node kind %v)", value.Kind)
 	default:
 		return oopsx.B("deploy").Errorf("invalid workload ref")
@@ -41,7 +41,7 @@ func (r *VolumeRef) UnmarshalYAML(value *yaml.Node) error {
 		}
 		*r = VolumeRef(a)
 		return nil
-	case yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
+	case yaml.StreamNode, yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
 		return oopsx.B("deploy").Errorf("invalid volume ref (unsupported YAML node kind %v)", value.Kind)
 	default:
 		return oopsx.B("deploy").Errorf("invalid volume ref")
@@ -70,7 +70,7 @@ func (r *EndpointRef) UnmarshalYAML(value *yaml.Node) error {
 		}
 		*r = EndpointRef(a)
 		return nil
-	case yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
+	case yaml.StreamNode, yaml.DocumentNode, yaml.SequenceNode, yaml.AliasNode:
 		return oopsx.B("deploy").Errorf("invalid endpoint ref (unsupported YAML node kind %v)", value.Kind)
 	default:
 		return oopsx.B("deploy").Errorf("invalid endpoint ref")

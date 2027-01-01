@@ -101,6 +101,16 @@ pub struct Lease<S = Snapshot> {
 pub struct DeltaPoll {
     pub poll: Poll,
     pub cached: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<HostLoad>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostLoad {
+    pub cpu_percent: f32,
+    pub memory_total_mb: u64,
+    pub memory_used_mb: u64,
 }
 
 pub const MAX_ADVERTISED_BLOBS: usize = 512;

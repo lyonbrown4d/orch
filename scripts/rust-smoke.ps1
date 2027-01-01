@@ -54,15 +54,20 @@ function Assert-OrchCondition([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Get-OrchPort {
-    do {
+function Get-OrchPort([switch]$Dns) {
+    for ($attempt = 0; $attempt -lt 16; $attempt++) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         try {
             $listener.Start()
             $port = $listener.LocalEndpoint.Port
+            if ($Dns) {
+                try { [Net.Sockets.UdpClient]::new($listener.LocalEndpoint).Dispose() }
+                catch [Net.Sockets.SocketException] { continue }
+            }
+            if ($ports.Add($port)) { return $port }
         } finally { $listener.Stop() }
-    } until ($ports.Add($port))
-    return $port
+    }
+    throw 'No free loopback port for the test listener'
 }
 
 function New-OrchProcess([string]$Binary, [string[]]$Arguments, [string]$Engine) {
@@ -475,7 +480,7 @@ try {
     $endpoint = "http://127.0.0.1:$httpPort"
     $options = @('--bind',"127.0.0.1:$httpPort")
     if (-not $ComputeOnly) {
-        $dnsPort = Get-OrchPort
+        $dnsPort = Get-OrchPort -Dns
         $ingressPort = Get-OrchPort
         $options += @('--dns',"127.0.0.1:$dnsPort",'--ingress',"127.0.0.1:$ingressPort")
     }
@@ -490,20 +495,29 @@ try {
     $maintenance = Invoke-WebRequest "$endpoint/api/v1/maintenance/jobs/sample/confirm-stopped" -Method Post -Headers $client -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
     Assert-OrchCondition ($bootstrap.StatusCode -eq 401 -and $maintenance.StatusCode -eq 401) 'Client allowed administrative actions'
     $workerHeader = @{Authorization="Bearer $($tokens.ORCH_WORKER_TOKEN)"}
-    foreach ($route in 'jobs/missing', 'jobs/delta', 'worker/poll-delta') {
+    foreach ($route in 'jobs/missing', 'jobs/delta', 'worker/poll-delta', 'groups', 'groups/example/cancel', 'workspaces/example/run') {
         $wrongRole = if ($route.StartsWith('worker/')) { $client } else { $workerHeader }
         $attempt = Invoke-WebRequest "$endpoint/api/v1/$route" -Method Post -Body '{}' -ContentType 'application/json' -Headers $wrongRole -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
         Assert-OrchCondition ($attempt.StatusCode -eq 401) "Unexpected credential accepted by $route"
     }
-    Write-Host 'PASS readiness, role checks and incremental endpoint permissions'
+    foreach ($route in 'groups', 'pool', 'workspaces', 'workspaces/example/snapshot') {
+        $attempt = Invoke-WebRequest "$endpoint/api/v1/$route" -Headers $workerHeader -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
+        Assert-OrchCondition ($attempt.StatusCode -eq 401) "Worker credential accepted by $route"
+    }
+    Write-Host 'PASS readiness and role checks for Compute, worker and administration APIs'
     $jobId = Test-OrchJobs
+    $saved = Invoke-OrchCli @('workspace','push','restart','--workspace',(Join-Path $root 'project'))
     if (-not $ComputeOnly) { Test-OrchService $dnsPort $ingressPort }
     Stop-OrchNode $single
     $restarted = Start-OrchNode 'single' $options
     Wait-OrchReady $restarted
     $persisted = Invoke-OrchCli @('get','job',$jobId)
     Assert-OrchCondition ($persisted.status -eq 'succeeded') 'Job not persisted across restart'
-    Write-Host 'PASS state recovery'
+    $restored = Join-Path $root 'restored'
+    $null = Invoke-OrchCli @('workspace','checkout','restart','--revision',$saved.revision,'--output',$restored)
+    $originalText = [IO.File]::ReadAllText((Join-Path $root 'project/sample.txt'))
+    Assert-OrchCondition ([IO.File]::ReadAllText((Join-Path $restored 'sample.txt')) -ceq $originalText) 'Workspace content lost across restart'
+    Write-Host 'PASS job and saved workspace recovery'
     if ($Docker) { Test-OrchPersistentService docker }
     if ($Podman) { Test-OrchPersistentService podman }
     if ($Cluster) { Test-OrchCluster }

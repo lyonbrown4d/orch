@@ -67,6 +67,10 @@ pub(super) struct Cli {
     ingress_https: Option<Vec<SocketAddr>>,
     #[arg(long)]
     public_url: Option<String>,
+    /// Announce the HTTPS public URL on the local network for Worker discovery.
+    #[arg(long)]
+    #[serde(skip)]
+    pub(super) advertise: bool,
     #[arg(long)]
     gossip: Option<SocketAddr>,
     #[arg(long)]

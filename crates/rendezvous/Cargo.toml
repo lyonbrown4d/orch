@@ -1,0 +1,12 @@
+[package]
+name = "orch-rendezvous"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+mdns-sd = { version = "=0.23.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }

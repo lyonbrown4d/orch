@@ -1,7 +1,10 @@
 use super::schema;
 use serde_json::{Value, json};
 
+mod groups;
+mod pool;
 mod transfer;
+mod workspaces;
 
 pub(super) fn register(types: &mut Value) {
     let text = schema("string");
@@ -10,7 +13,7 @@ pub(super) fn register(types: &mut Value) {
     let flag = schema("boolean");
     let positive = json!({"type":"integer","minimum":1});
     let nullable_number = json!({"type":["integer","null"]});
-    let nullable_text = json!({"type":["string","null"]});
+    let platform = json!({"type":["string","null"],"pattern":"^[A-Za-z0-9_-]{1,64}$"});
     types["Entry"] = json!({
         "type":"object","required":["path","executable","data"],"additionalProperties":false,
         "properties":{"path":text,"executable":flag,"data":{"type":"string","contentEncoding":"base64"}}
@@ -25,9 +28,12 @@ pub(super) fn register(types: &mut Value) {
         "properties":{
             "key":{"type":"string","minLength":1,"maxLength":160,
                 "description":"Cluster idempotency key. Completed job records and keys expire after 30 days."},
-            "argv":{"type":"array","items":text,"minItems":1,"maxItems":1024},
+            "argv":{"type":"array","items":text,"minItems":1,"maxItems":1024,
+                "description":"Executable followed by arguments, up to 65536 UTF-8 bytes in total."},
             "cpu":positive,"memory_mb":positive,"timeout_secs":{"type":"integer","minimum":1,"maximum":86400},
-            "os":nullable_text,"arch":nullable_text,"artifacts":{"type":"array","items":text,"maxItems":64},
+            "os":platform,"arch":platform,"artifacts":{"type":"array","maxItems":64,
+                "items":{"type":"string","minLength":1,"maxLength":1024},
+                "description":"Relative file or directory paths using forward slashes."},
             "toolchains":{"type":"array","maxItems":64,"default":[],
                 "items":{"type":"string","minLength":1,"maxLength":128},
                 "description":"A worker must advertise every requested label."},
@@ -65,6 +71,9 @@ pub(super) fn register(types: &mut Value) {
             "description":"Maximum simultaneous jobs, including unknown attempts that still hold a reservation."}
     }}]});
     transfer::register(types);
+    workspaces::register(types);
+    groups::register(types);
+    pool::register(types);
     for (name, submit) in [("Lease", "Submit"), ("DeltaLease", "DeltaSubmit")] {
         types[name] = json!({"type":"object","required":["id","attempt","submit"],
             "properties":{"id":text,"attempt":text,"submit":schema(submit)}});
@@ -73,7 +82,7 @@ pub(super) fn register(types: &mut Value) {
         "properties":{"id":text,"attempt":text,"offset":number,"logs":strings}});
     types["Finish"] = json!({"type":"object","required":["id","attempt","timed_out"],
         "description":"Report the command exit code even if artifact collection or cleanup also produced an error.",
-        "properties":{"id":text,"attempt":text,"timed_out":flag,"exit_code":nullable_number,"error":nullable_text,
+        "properties":{"id":text,"attempt":text,"timed_out":flag,"exit_code":nullable_number,"error":{"type":["string","null"]},
                       "artifacts":{"anyOf":[schema("Snapshot"),{"type":"null"}]}}});
     types["Ack"] = json!({"type":"object","properties":{"offset":number,"cancel":flag}});
 }

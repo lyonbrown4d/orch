@@ -70,9 +70,7 @@ impl Listeners {
         let table = Arc::new(ArcSwap::from_pointee(Table::default()));
         let mut tasks = JoinSet::new();
         let dns = if let Some(addr) = self.dns {
-            let tcp = TcpListener::bind(addr).await?;
-            let local = tcp.local_addr()?;
-            let udp = UdpSocket::bind(local).await?;
+            let (local, tcp, udp) = bind_dns(addr).await?;
             let resolver = dns::Resolver::from_settings(table.clone(), local, &dns_zone, settings)?;
             Some((local, tcp, udp, resolver))
         } else {
@@ -123,6 +121,29 @@ impl Listeners {
             ingress_http: self.ingress_http,
             ingress_https: self.ingress_https,
         })
+    }
+}
+
+// An ephemeral port chosen for TCP can be occupied or excluded for UDP.
+// Never silently remap a port explicitly requested by an operator.
+async fn bind_dns(addr: SocketAddr) -> io::Result<(SocketAddr, TcpListener, UdpSocket)> {
+    let mut retries = if addr.port() == 0 { 7 } else { 0 };
+    loop {
+        let tcp = TcpListener::bind(addr).await?;
+        let local = tcp.local_addr()?;
+        match UdpSocket::bind(local).await {
+            Ok(udp) => return Ok((local, tcp, udp)),
+            Err(err)
+                if retries > 0
+                    && matches!(
+                        err.kind(),
+                        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                    ) =>
+            {
+                retries -= 1;
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 

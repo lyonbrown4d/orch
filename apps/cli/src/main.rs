@@ -1,9 +1,14 @@
 mod api;
 mod commands;
 mod dispatch;
+mod groups;
 mod jobs;
+mod mcp;
 mod monitor;
 mod namespace;
+mod pool;
+mod worker;
+mod workspaces;
 
 use anyhow::Result;
 use clap::Parser;

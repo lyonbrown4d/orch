@@ -19,7 +19,14 @@
 
 # Agent 计算
 
+- [Worker 发现与加入](join.md)
+- [资源池与排队情况](pool.md)
 - [快照、隔离与租约](compute.md)
+- [命名工作区](workspaces.md)
+  - [工作区命令](workspace-cli.md)
+- [并行验证任务组](groups.md)
+  - [任务组命令](group-cli.md)
+- [MCP 接入](mcp.md)
 - [工具链与离线依赖](toolchains.md)
 - [多节点验证](distributed.md)
 - [多 Agent 验证基线](benchmarks.md)

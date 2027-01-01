@@ -120,6 +120,7 @@ pub(super) fn resolve(cli: Cli, env_vars: &BTreeMap<String, String>) -> Result<C
     }
     let mut cfg: Config =
         serde_json::from_value(Value::Object(settings)).context("decode server configuration")?;
+    cfg.advertise = cli.advertise;
     cfg.dns_zone = orch_network::normalize_zone(&cfg.dns_zone).map_err(anyhow::Error::msg)?;
     cfg.validate()?;
     Ok(cfg)

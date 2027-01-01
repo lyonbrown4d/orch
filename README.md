@@ -15,6 +15,17 @@ orch 用同一个 Rust 控制面调度两类工作负载。
 
 安装 mdBook 0.5.4 后，在仓库根目录运行 `mdbook build`，打开 `target/book/index.html`。运行 `task docs` 可同时检查本地链接。应用程序运行时无需 mdBook。
 
+## 多 Agent 并行验证
+
+执行机可通过 [Worker 加入命令](docs/join.md)连接受信任的控制面。开发机设置 `ORCH_SERVER` 和计算凭据 `ORCH_TOKEN` 后，可以先查看可用资源，再把同一份代码发给多个检查任务。仓库内的[示例任务组](examples/agent-group.json)需要 Rust 工具链、rustfmt 和对应的离线依赖。
+
+```sh
+orch pool
+orch group run -f examples/agent-group.json --workspace .
+```
+
+需要多次复用同一份输入时，先用 [orch workspace push](docs/workspace-cli.md) 保存版本，再用[任务组](docs/group-cli.md)指定名称与版本。也可以把 `orch mcp --workspace <项目绝对路径>` 配成 [MCP 标准输入输出服务](docs/mcp.md)，让 Agent 直接提交任务并读取结果。所有使用同一计算凭据的调用方都应属于同一信任域。
+
 ## 构建与验证
 
 安装 Rust 和对应平台的本地编译工具。Windows 使用 MSVC。Linux 构建依赖见 [CI](.github/workflows/ci.yml)。

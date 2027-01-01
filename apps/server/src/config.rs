@@ -36,6 +36,9 @@ pub struct Config {
     pub ingress_http: Vec<SocketAddr>,
     pub ingress_https: Vec<SocketAddr>,
     pub public_url: Option<String>,
+    // Broadcasting the control API is explicit per invocation.
+    #[serde(skip)]
+    pub advertise: bool,
     pub gossip: Option<SocketAddr>,
     pub gossip_advertise: Option<SocketAddr>,
     pub gossip_secret: Option<String>,
@@ -72,6 +75,7 @@ impl Default for Config {
             ingress_http: vec![],
             ingress_https: vec![],
             public_url: None,
+            advertise: false,
             gossip: None,
             gossip_advertise: None,
             gossip_secret: None,

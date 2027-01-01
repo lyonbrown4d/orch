@@ -11,14 +11,9 @@ use std::path::PathBuf;
     after_help = "Set ORCH_TOKEN for compute and ORCH_ADMIN_TOKEN for administration. ORCH_CA_FILE accepts a PEM bundle for a private CA. Use 'orch run -- PROGRAM [ARGS]...' to verify the current workspace."
 )]
 pub(crate) struct Cli {
-    /// Control plane origin or full API base URL.
-    #[arg(
-        long,
-        env = "ORCH_SERVER",
-        default_value = "http://127.0.0.1:17443",
-        global = true
-    )]
-    pub(crate) server: String,
+    /// Control plane origin or full API base URL. Defaults to http://127.0.0.1:17443 for API commands.
+    #[arg(long, env = "ORCH_SERVER", global = true)]
+    pub(crate) server: Option<String>,
 
     /// Select a service namespace. Lists include all namespaces if omitted.
     #[arg(short = 'n', long, env = "ORCH_NAMESPACE", global = true)]
@@ -38,6 +33,19 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Discover a controller or start a native compute worker.
+    #[command(subcommand)]
+    Worker(crate::worker::Worker),
+    /// Save, retrieve and execute pinned workspace snapshots.
+    #[command(subcommand)]
+    Workspace(crate::workspaces::Workspace),
+    /// Submit and monitor parallel checks against one snapshot.
+    #[command(subcommand)]
+    Group(crate::groups::Group),
+    /// Inspect available compute slots, node load and queue pressure.
+    Pool(crate::pool::Options),
+    /// Serve compute tools over MCP stdio for a fixed project directory.
+    Mcp(crate::mcp::Options),
     /// Submit an immutable snapshot, and stream logs unless detached.
     #[command(after_help = "Example: orch run --os linux --memory 2Gi -- go test ./...")]
     Run(jobs::Run),

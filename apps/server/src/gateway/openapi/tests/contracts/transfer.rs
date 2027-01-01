@@ -1,12 +1,8 @@
-use super::{query_names, request, schema, spec};
+use super::{query_names, request, response, schema, spec};
 use orch_model::{DeltaPoll, Lease};
 use orch_workspace::{Transfer, TransferError};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::BTreeSet;
-
-fn response(operation: &Value) -> &Value {
-    &operation["responses"]["200"]["content"]["application/json"]["schema"]
-}
 
 #[test]
 fn compute_can_probe_cache_and_retry_when_a_blob_is_evicted() {

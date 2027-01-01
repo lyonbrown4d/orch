@@ -23,7 +23,11 @@ fn parameters(method: &str, path: &str) -> Vec<Value> {
         .split('/')
         .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
     {
-        let values = if name == "action" && path.starts_with("/workloads/") {
+        let values = if name == "name" && path.starts_with("/workspaces/") {
+            schema("WorkspaceName")
+        } else if name == "id" && path.starts_with("/groups/") {
+            schema("GroupId")
+        } else if name == "action" && path.starts_with("/workloads/") {
             json!({"type":"string","enum":["start","stop","restart","migrate","failover","rebalance"]})
         } else if name == "action" {
             json!({"type":"string","enum":["start","stop","restart","delete","rollback","migrate","failover","rebalance"]})
@@ -48,14 +52,42 @@ fn parameters(method: &str, path: &str) -> Vec<Value> {
             "description":"Maximum time to wait for work in milliseconds. Zero returns immediately. If no matching task is available, the response is null.",
             "schema":{"type":"integer","minimum":0,"maximum":10000,"default":0}
         }));
-    } else if path == "/jobs" && method == "get" {
+    } else if method == "get" && matches!(path, "/jobs" | "/workspaces" | "/groups") {
+        let (after, maximum, default, description) = match path {
+            "/workspaces" => (
+                schema("WorkspaceName"),
+                500,
+                100,
+                "Continue after the last workspace name in lexical order.",
+            ),
+            "/groups" => (
+                schema("GroupId"),
+                20,
+                10,
+                "Continue after the last group ID on the previous page.",
+            ),
+            _ => (
+                json!({"type":"string","pattern":"^[a-f0-9]{48}$"}),
+                500,
+                100,
+                "Use the last job ID from the previous page to continue in reverse creation order.",
+            ),
+        };
         params.push(json!({
-            "name":"after","in":"query","schema":{"type":"string","pattern":"^[a-f0-9]{48}$"},
-            "description":"Use the last job ID from the previous page to continue in reverse creation order."
+            "name":"after","in":"query","schema":after,"description":description
         }));
         params.push(json!({"name":"limit","in":"query","schema":{
-            "type":"integer","minimum":1,"maximum":500,"default":100
+            "type":"integer","minimum":1,"maximum":maximum,"default":default
         }}));
+    } else if matches!(
+        (method, path),
+        ("delete", "/workspaces/{name}") | ("get", "/workspaces/{name}/snapshot")
+    ) {
+        params.push(json!({
+            "name":"revision","in":"query","required":true,
+            "description":"Must match the current revision of this workspace.",
+            "schema":schema("WorkspaceRevision")
+        }));
     } else if path == "/events" {
         for name in ["app", "workload", "node"] {
             params.push(json!({"name":name,"in":"query","schema":schema("string")}));
@@ -90,9 +122,27 @@ fn spec() -> Value {
                 "description":"Invalid worker request or wait_ms outside 0 through 10000."
             });
         }
-        if path == "/jobs/delta" {
+        if path.starts_with("/workspaces/")
+            || path.starts_with("/groups/")
+            || input == "GroupSubmit"
+        {
+            op["responses"]["404"] = json!({"description":"Workspace or group not found."});
+        }
+        if path.starts_with("/workspaces/") && (method != "get" || path.ends_with("/snapshot"))
+            || input == "GroupSubmit"
+        {
+            op["responses"]["409"] = json!({
+                "description":"Workspace already exists, revision changed, or an idempotency key is in use for different input."
+            });
+        }
+        if matches!(input, "DeltaSubmit" | "GroupSubmit" | "WorkspaceSave") {
+            let description = if input == "WorkspaceSave" {
+                "A referenced blob was evicted. Retry with the same base revision and include all referenced blobs."
+            } else {
+                "A referenced blob was evicted. Retry with the same idempotency key and include all referenced blobs."
+            };
             op["responses"]["412"] = json!({
-                "description":"A referenced blob was evicted. Retry with the same idempotency key and include all referenced blobs.",
+                "description":description,
                 "content":{"application/json":{
                     "schema":{"type":"object","required":["error"],"properties":{"error":schema("string")}},
                     "example":{"error":"snapshot blob evicted"}

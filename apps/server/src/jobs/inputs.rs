@@ -6,7 +6,7 @@ use orch_consensus::Kv;
 use orch_model::{Snapshot, Submit};
 use sha2::{Digest, Sha256};
 
-fn metadata(digest: &str) -> String {
+pub(super) fn metadata(digest: &str) -> String {
     format!("compute/input/{digest}")
 }
 
@@ -24,18 +24,47 @@ pub(super) async fn prepare(
     digest: &str,
     tx: &mut Transaction,
 ) -> Result<()> {
-    let id = &req.snapshot.id;
+    retain_snapshot(kv, &req.snapshot, tx).await?;
+    tx.put(metadata(digest), &req.with_snapshot(&req.snapshot.id))
+}
+
+pub(super) async fn retain_snapshot(kv: &Kv, data: &Snapshot, tx: &mut Transaction) -> Result<()> {
+    retain_snapshots(kv, data, 1, tx).await
+}
+
+/// Add all references in a batch with one CAS on the shared counter. Each
+/// task releases its own reference independently of the workspace head.
+pub(super) async fn retain_snapshots(
+    kv: &Kv,
+    data: &Snapshot,
+    amount: u64,
+    tx: &mut Transaction,
+) -> Result<()> {
+    if amount == 0 {
+        return Err(Error::bad("expected a positive reference count"));
+    }
+    let id = &data.id;
     let key = refs(id);
     let count: Option<u64> = tx.get(kv, key.clone()).await?;
     if count.is_none() {
-        tx.put(snapshot(id), &req.snapshot)?;
+        tx.put(snapshot(id), data)?;
     }
     let next = count
         .unwrap_or(0)
-        .checked_add(1)
+        .checked_add(amount)
         .ok_or_else(|| Error::conflict("snapshot reference count overflow"))?;
-    tx.put(key, &next)?;
-    tx.put(metadata(digest), &req.with_snapshot(id))
+    tx.put(key, &next)
+}
+
+pub(super) async fn load_snapshot(kv: &Kv, id: &str) -> Result<Snapshot> {
+    let bytes = kv.get(&snapshot(id)).await?.ok_or_else(Error::missing)?;
+    let data: Snapshot = serde_json::from_str(&bytes)?;
+    if data.id != id {
+        return Err(Error::conflict("stored snapshot identity mismatch"));
+    }
+    orch_workspace::validate(&data)
+        .map_err(|_| Error::conflict("stored snapshot content mismatch"))?;
+    Ok(data)
 }
 
 pub(super) async fn load(kv: &Kv, digest: &str) -> Result<Submit> {
@@ -44,6 +73,15 @@ pub(super) async fn load(kv: &Kv, digest: &str) -> Result<Submit> {
         .await?
         .ok_or_else(Error::missing)?;
     let command: Submit<String> = serde_json::from_str(&raw)?;
+    if let Some(expected) = digest.strip_prefix("group-") {
+        // Groups hash the command and referenced snapshot ID separately so
+        // admission does not serialize a large input once per task.
+        if format!("{:x}", Sha256::digest(raw.as_bytes())) != expected {
+            return Err(Error::conflict("stored group command digest mismatch"));
+        }
+        let data = load_snapshot(kv, &command.snapshot).await?;
+        return Ok(command.with_snapshot(data));
+    }
     let bytes = kv
         .get(&snapshot(&command.snapshot))
         .await?
@@ -66,7 +104,12 @@ pub(super) async fn release(kv: &Kv, digest: &str, tx: &mut Transaction) -> Resu
     let Some(command) = tx.get::<Submit<String>>(kv, key.clone()).await? else {
         return Ok(());
     };
-    let id = &command.snapshot;
+    release_snapshot(kv, &command.snapshot, tx).await?;
+    tx.delete(key);
+    Ok(())
+}
+
+pub(super) async fn release_snapshot(kv: &Kv, id: &str, tx: &mut Transaction) -> Result<()> {
     let counter = refs(id);
     match tx.get::<u64>(kv, counter.clone()).await? {
         None | Some(0) => return Err(Error::conflict("missing snapshot reference")),
@@ -76,7 +119,6 @@ pub(super) async fn release(kv: &Kv, digest: &str, tx: &mut Transaction) -> Resu
         }
         Some(n) => tx.put(counter, &(n - 1))?,
     }
-    tx.delete(key);
     Ok(())
 }
 

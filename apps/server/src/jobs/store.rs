@@ -101,7 +101,8 @@ pub(super) async fn update<T>(
             return change(&mut e, &mut tx);
         }
         let old_lease = e.lease_key();
-        let queued = e.job.status == Status::Queued;
+        let previous_status = e.job.status;
+        let queued = previous_status == Status::Queued;
         let node = e.job.node.clone();
         let generation = e.generation;
         let ledger = if let Some(name) = &node {
@@ -122,14 +123,19 @@ pub(super) async fn update<T>(
             super::worker::append_logs(kv, id, &mut tx).await?;
         }
         if let Some(mut l) = ledger {
+            l.transition(previous_status, e.job.status);
             if e.job.finished_ms.is_some() || e.job.node.is_none() {
                 if !l.release(&e.job) {
                     // Another transaction may already have returned the budget.
                     continue;
                 }
                 l.save(&mut tx)?;
-            } else if e.job.status == Status::Running && e.last > l.last + 5000 {
-                l.last = e.last;
+            } else if previous_status != e.job.status
+                || (e.job.status == Status::Running && e.last > l.last + 5000)
+            {
+                if e.job.status == Status::Running {
+                    l.last = l.last.max(e.last);
+                }
                 l.save(&mut tx)?;
             }
         }
@@ -148,7 +154,11 @@ pub(super) async fn update<T>(
             }
         }
         if let Some(finished) = e.job.finished_ms {
-            tx.put(format!("{HISTORY}{finished:016x}/{id}"), &e.job.id)?;
+            if let Some(group) = &e.group_id {
+                super::groups::archive(&mut tx, group, id, finished)?;
+            } else {
+                tx.put(format!("{HISTORY}{finished:016x}/{id}"), &e.job.id)?;
+            }
             inputs::release(kv, &e.digest, &mut tx).await?;
         }
         tx.put(record(id), &e)?;

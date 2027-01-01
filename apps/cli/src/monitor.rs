@@ -63,7 +63,7 @@ pub struct Watch {
     interval: Duration,
 }
 
-fn duration(s: &str) -> Result<Duration, String> {
+pub(crate) fn duration(s: &str) -> Result<Duration, String> {
     let (digits, factor) = if let Some(m) = s.strip_suffix('m') {
         (m, 60)
     } else {

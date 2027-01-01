@@ -46,6 +46,8 @@ pub(super) fn register(types: &mut Value) {
         "type":"object","additionalProperties":false,"required":["poll","cached"],
         "properties":{
             "poll":schema("Poll"),
+            "load":{"anyOf":[schema("HostLoad"),{"type":"null"}],
+                "description":"Optional advisory host sample. Out-of-range readings are ignored."},
             "cached":{"type":"array","maxItems":orch_model::MAX_ADVERTISED_BLOBS,"items":schema("BlobDigest")}
         }
     });

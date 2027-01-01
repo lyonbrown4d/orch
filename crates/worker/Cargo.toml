@@ -5,6 +5,7 @@ version = "0.1.0"
 license = "MIT"
 
 [dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 orch-model = { path = "../model" }
 orch-executor = { path = "../executor" }
 orch-workspace = { path = "../workspace" }

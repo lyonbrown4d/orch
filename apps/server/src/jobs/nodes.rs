@@ -1,6 +1,7 @@
 //! One admission ledger per worker ID. The session generation fences new
 //! leases; a previous generation's budget remains charged until completion.
 use super::{
+    pool::Sample,
     queue::{Constraints, Entry, LEASE_MS, QUEUED, now},
     store::{RETRIES, Transaction, record},
 };
@@ -13,19 +14,35 @@ use sha2::{Digest, Sha256};
 pub(super) const NODES: &str = "compute/node/";
 const BATCH: usize = 128;
 
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Counts {
+    pub(super) reserved: u64,
+    pub(super) running: u64,
+}
+
+fn default_concurrency() -> usize {
+    1
+}
+
 fn key(id: &str) -> String {
     format!("{NODES}{:x}", Sha256::digest(id.as_bytes()))
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Ledger {
-    node: Node,
+    pub(super) node: Node,
     session: String,
     pub generation: u64,
     pub last: u64,
-    cpu: u32,
-    memory_mb: u64,
-    slots: usize,
+    pub(super) cpu: u32,
+    pub(super) memory_mb: u64,
+    pub(super) slots: usize,
+    #[serde(default = "default_concurrency")]
+    pub(super) concurrency: usize,
+    #[serde(default)]
+    pub(super) sample: Option<Sample>,
+    #[serde(default)]
+    pub(super) counts: Option<Counts>,
 }
 
 impl Ledger {
@@ -50,7 +67,31 @@ impl Ledger {
         self.cpu -= job.cpu;
         self.memory_mb -= job.memory_mb;
         self.slots -= 1;
+        if self.idle() {
+            self.counts = Some(Counts::default());
+        }
         true
+    }
+
+    // Counts move in the same CAS as the job. A ledger from before counters
+    // were introduced has no safe breakdown until all held slots are drained.
+    pub fn transition(&mut self, from: Status, to: Status) {
+        let Some(c) = self.counts.as_mut() else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        match from {
+            Status::Reserved => c.reserved = c.reserved.saturating_sub(1),
+            Status::Running => c.running = c.running.saturating_sub(1),
+            _ => {}
+        }
+        match to {
+            Status::Reserved => c.reserved += 1,
+            Status::Running => c.running += 1,
+            _ => {}
+        }
     }
 
     fn register(existing: Option<Self>, poll: &Poll) -> Result<(Self, bool)> {
@@ -63,6 +104,9 @@ impl Ledger {
             cpu: 0,
             memory_mb: 0,
             slots: 0,
+            concurrency: poll.concurrency.unwrap_or(1),
+            sample: None,
+            counts: Some(Counts::default()),
         });
         let replaced = ledger.session != poll.session;
         if replaced {
@@ -76,9 +120,18 @@ impl Ledger {
                 .checked_add(1)
                 .ok_or_else(|| Error::conflict("worker session generation exhausted"))?;
             ledger.session.clone_from(&poll.session);
+            ledger.sample = None;
         }
-        let refresh =
-            replaced || time.saturating_sub(ledger.last) > 5000 || ledger.node != poll.node;
+        let concurrency = poll.concurrency.unwrap_or(1);
+        let refresh = replaced
+            || time.saturating_sub(ledger.last) > 5000
+            || ledger.node != poll.node
+            || ledger.concurrency != concurrency;
+        ledger.concurrency = concurrency;
+        if ledger.idle() && ledger.counts.is_none() {
+            ledger.counts = Some(Counts::default());
+        }
+        ledger.sample = Sample::latest(ledger.sample);
         ledger.node.clone_from(&poll.node);
         ledger.last = time;
         Ok((ledger, refresh))
@@ -132,6 +185,7 @@ pub(super) async fn claim(kv: &Kv, poll: &Poll) -> Result<Option<(String, String
         ledger.cpu += e.job.cpu;
         ledger.memory_mb += e.job.memory_mb;
         ledger.slots += 1;
+        ledger.transition(Status::Queued, Status::Reserved);
         ledger.save(&mut tx)?;
         let attempt = e.reserve(&poll.node, ledger.generation);
         tx.delete(e.pending_key());

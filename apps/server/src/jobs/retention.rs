@@ -9,7 +9,7 @@ use crate::api::Result;
 use orch_consensus::Kv;
 use std::time::Duration;
 
-const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+pub(super) const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const PAGE: usize = 128;
 
 pub(super) async fn expire(kv: &Kv, time: u64) -> Result<()> {
@@ -92,6 +92,9 @@ pub async fn reap(kv: Kv) {
         let time = now();
         if let Err(e) = expire(&kv, time).await {
             tracing::warn!(?e, "job lease sweep");
+        }
+        if let Err(e) = super::groups::prune(&kv, time).await {
+            tracing::warn!(?e, "group history sweep");
         }
         if let Err(e) = prune(&kv, time).await {
             tracing::warn!(?e, "job history sweep");

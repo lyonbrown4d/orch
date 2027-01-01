@@ -20,6 +20,42 @@ fn parse(args: &[&str], vars: &[(&str, &str)]) -> Result<Config> {
 }
 
 #[test]
+fn advertising_requires_explicit_opt_in_and_worker_ready_https_origin() {
+    let vars = [
+        ("ORCH_TOKEN", "client"),
+        ("ORCH_WORKER_TOKEN", "worker"),
+        ("ORCH_ADVERTISE", "true"),
+    ];
+    let public = ["--public-url", "https://pool.example.test:17443"];
+    assert!(!parse(&public, &vars).unwrap().advertise);
+    assert!(parse(&["--advertise"], &vars).is_err());
+    assert!(
+        parse(
+            &["--advertise", "--public-url", "http://127.0.0.1:17443"],
+            &vars
+        )
+        .is_err()
+    );
+    let args = ["--advertise", public[0], public[1]];
+    assert!(parse(&args, &vars[..1]).is_err());
+    assert!(parse(&args, &vars).unwrap().advertise);
+    assert!(
+        parse(
+            &[
+                "--worker-only",
+                "--controller",
+                public[1],
+                "--advertise",
+                public[0],
+                public[1]
+            ],
+            &vars
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn explicit_ingress_is_repeatable_and_respects_listener_guards() {
     let env = [
         ("ORCH_TOKEN", "client"),

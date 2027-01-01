@@ -95,8 +95,16 @@ async fn authorize(State(s): State<Shared>, req: Request, next: Next) -> Result<
     );
     let compute = matches!(
         path,
-        "/api/v1/jobs" | "/api/v1/nodes" | "/api/v1/diagnostics" | "/api/v1/runtimes"
-    ) || path.starts_with("/api/v1/jobs/");
+        "/api/v1/jobs"
+            | "/api/v1/nodes"
+            | "/api/v1/diagnostics"
+            | "/api/v1/runtimes"
+            | "/api/v1/workspaces"
+            | "/api/v1/groups"
+            | "/api/v1/pool"
+    ) || ["/api/v1/jobs/", "/api/v1/workspaces/", "/api/v1/groups/"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix));
     let access = if worker {
         s.cfg
             .worker_token

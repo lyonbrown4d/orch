@@ -28,14 +28,17 @@ pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -Cluster
 pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -ComputeOnly -Native
 ```
 
-安装 [基准测试依赖](benchmarks.md) 与 OpenSSL 3 后，可在本机测试增量传输和跨机器客户端。下列验收只启动临时回环 HTTPS 控制面和两个 MXC Worker。Windows 仅在运行仓库内可信样例的临时 Worker 上启用 Win32k 兼容选项。
+安装[基准测试依赖](benchmarks.md)与 OpenSSL 3 后，可在本机测试增量传输和跨机器客户端。下列集成测试只使用临时回环 HTTPS 控制面和临时 MXC Worker。Windows 仅在运行仓库内可信样例的临时 Worker 上启用 Win32k 兼容选项。
 
 ```sh
 python -B -m unittest discover -s scripts -p test_benchmark.py
 python -B scripts/verify-incremental.py --bin-dir target/debug
+python -B scripts/verify-agent.py --bin-dir target/debug
 ```
 
 测试依次验证全新上传、相同快照零内容上传、只传一个变化文件、绕过缓存完整提交。Node 每次写入自己的依赖副本，脚本检查原始种子不变，并从 Worker 日志确认后三次命中缓存且没有再次读取种子内容。随后用远程基准客户端通过临时 CA 连接这两个 Worker 所在的控制面，核对并发结果。独立机器的验证条件见[独立机器验收](remote-validation.md)。
+
+`verify-agent.py` 另建一套临时 HTTPS 环境，检查工作区版本冲突、两个 Worker 并行验证、任务组取消和资源释放，再通过标准输入输出调用全部 13 个 MCP 工具。最后以指定的回环地址加入第三个 Worker，向它派发任务并核对产物，不发送局域网发现广播。使用 `--only cli`、`--only mcp` 或 `--only join` 可单独运行一组。
 
 ## 发布前验收
 

@@ -1,4 +1,4 @@
-mod submit;
+pub(crate) mod submit;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -58,7 +58,10 @@ fn exit_code(status: Status, code: Option<i32>) -> i32 {
     }
 }
 
-fn workspace_warning(snapshot_id: &str, current: Result<String, String>) -> Option<String> {
+pub(crate) fn workspace_warning(
+    snapshot_id: &str,
+    current: Result<String, String>,
+) -> Option<String> {
     match current {
         Ok(id) if id == snapshot_id => None,
         Ok(_) => Some(format!(
@@ -70,14 +73,28 @@ fn workspace_warning(snapshot_id: &str, current: Result<String, String>) -> Opti
     }
 }
 
-pub fn wait(api: &Api, mut job: Job, workspace: Option<&Path>, json: bool) -> Result<i32> {
+pub fn wait(api: &Api, job: Job, workspace: Option<&Path>, json: bool) -> Result<i32> {
+    observe(api, job, workspace, json, workspace.is_some())
+}
+
+pub(crate) fn wait_remote(api: &Api, job: Job, json: bool) -> Result<i32> {
+    observe(api, job, None, json, true)
+}
+
+fn observe(
+    api: &Api,
+    mut job: Job,
+    workspace: Option<&Path>,
+    json: bool,
+    owns_job: bool,
+) -> Result<i32> {
     let interrupt = Arc::new(AtomicBool::new(false));
     let interrupted = interrupt.clone();
     ctrlc::set_handler(move || interrupted.store(true, Ordering::SeqCst))?;
     let mut offset = 0;
     loop {
         if interrupt.swap(false, Ordering::SeqCst) && !job.status.terminal() {
-            if workspace.is_none() {
+            if !owns_job {
                 // Ctrl+C on 'wait' detaches the observer; 'run' owns cancellation.
                 return Ok(130);
             }

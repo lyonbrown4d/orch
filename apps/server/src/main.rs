@@ -87,7 +87,12 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let announcement = cfg.public_url.clone().filter(|_| cfg.advertise);
     let router = api::build(cfg, kv.clone(), discovery).await?;
+    let _advertisement = announcement
+        .as_deref()
+        .map(orch_rendezvous::advertise)
+        .transpose()?;
     let sweep = tokio::spawn(jobs::reap(kv.clone()));
     tracing::info!(%addr,%scheme,"orch listening");
     let result = if let Some(w) = local {

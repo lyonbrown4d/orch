@@ -35,6 +35,20 @@ impl Config {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         };
         ensure!(valid_name(&self.node), "invalid node name");
+        if self.advertise {
+            ensure!(
+                !self.worker_only,
+                "worker-only cannot advertise a controller"
+            );
+            let origin = self.public_url.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("--advertise requires --public-url with a reachable HTTPS origin")
+            })?;
+            orch_rendezvous::Controller::parse(origin)?;
+            ensure!(
+                self.worker_token.is_some(),
+                "--advertise requires ORCH_WORKER_TOKEN"
+            );
+        }
         ensure!(!self.data_dir.as_os_str().is_empty(), "data_dir is empty");
         ensure!(
             self.cpu > 0 && self.memory_mb > 0 && self.concurrency > 0,

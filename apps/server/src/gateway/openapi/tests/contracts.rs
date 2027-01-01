@@ -1,4 +1,5 @@
 //! Exercise the public request/response shapes used by Swagger clients.
+mod compute;
 mod transfer;
 
 use super::{models, schema, spec};
@@ -17,6 +18,10 @@ fn query_names(operation: &Value) -> BTreeSet<&str> {
 
 fn request(operation: &Value) -> &Value {
     &operation["requestBody"]["content"]["application/json"]["schema"]
+}
+
+fn response(operation: &Value) -> &Value {
+    &operation["responses"]["200"]["content"]["application/json"]["schema"]
 }
 
 #[test]

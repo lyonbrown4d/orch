@@ -2,13 +2,16 @@
 //! started until its lease is committed. Lost leases require explicit recovery.
 
 mod delta;
+mod groups;
 mod inputs;
 mod nodes;
+mod pool;
 mod queue;
 mod retention;
 mod store;
 mod wakeup;
 mod worker;
+mod workspaces;
 
 pub use retention::reap;
 use store::{RECORDS, read, record, update};
@@ -29,6 +32,22 @@ use sha2::{Digest, Sha256};
 
 pub fn router(kv: Kv) -> Router {
     Router::new()
+        .route("/api/v1/pool", get(pool::get))
+        .route("/api/v1/workspaces", get(workspaces::list))
+        .route(
+            "/api/v1/workspaces/{name}",
+            get(workspaces::get)
+                .put(workspaces::save)
+                .delete(workspaces::delete),
+        )
+        .route(
+            "/api/v1/workspaces/{name}/snapshot",
+            get(workspaces::checkout),
+        )
+        .route("/api/v1/workspaces/{name}/run", post(workspaces::run))
+        .route("/api/v1/groups", get(groups::list).post(groups::submit))
+        .route("/api/v1/groups/{id}", get(groups::get))
+        .route("/api/v1/groups/{id}/cancel", post(groups::cancel))
         .route("/api/v1/jobs", get(list).post(submit_http))
         .route("/api/v1/jobs/missing", post(delta::missing))
         .route("/api/v1/jobs/delta", post(delta::submit))
@@ -65,7 +84,7 @@ async fn submit(State(kv): State<Kv>, Json(req): Json<Submit>) -> Result<Json<Jo
     enqueue(&kv, &req).await
 }
 
-async fn enqueue(kv: &Kv, req: &Submit) -> Result<Json<Job>> {
+fn validate_command<S>(req: &Submit<S>) -> Result<()> {
     if req.toolchains.len() > 64
         || req
             .toolchains
@@ -108,6 +127,11 @@ async fn enqueue(kv: &Kv, req: &Submit) -> Result<Json<Job>> {
             "invalid command, key, limits or relative artifact paths",
         ));
     }
+    Ok(())
+}
+
+async fn enqueue(kv: &Kv, req: &Submit) -> Result<Json<Job>> {
+    validate_command(req)?;
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, req)?;
     let digest = format!("{:x}", hash.finalize());

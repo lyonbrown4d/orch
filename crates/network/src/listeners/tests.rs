@@ -25,6 +25,13 @@ fn zone_reserves_space_for_service_names() {
 }
 
 #[tokio::test]
+async fn dns_never_reassigns_an_explicit_port_if_udp_is_busy() {
+    let (addr, tcp, _udp) = bind_dns("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    drop(tcp);
+    assert!(bind_dns(addr).await.is_err());
+}
+
+#[tokio::test]
 async fn invalid_listener_combinations_fail_closed() {
     let addr = "127.0.0.1:0".parse().unwrap();
     let options = Listeners {

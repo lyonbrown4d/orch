@@ -45,6 +45,9 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
     let json = cli.json;
     let namespace = namespace::Namespace::new(cli.namespace)?;
     let command = match cli.command {
+        Command::Worker(cmd) => {
+            return crate::worker::run(cmd, cli.server.as_deref(), cli.allow_http, json);
+        }
         Command::HostDns(command) => {
             command.run_with_json(json)?;
             return Ok(0);
@@ -64,6 +67,10 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
         Command::Ready(_) | Command::Health => Role::Public,
         Command::Watch(watch) => watch.role(),
         Command::Run(_)
+        | Command::Group(_)
+        | Command::Pool(_)
+        | Command::Mcp(_)
+        | Command::Workspace(_)
         | Command::Wait { .. }
         | Command::Cancel { .. }
         | Command::Artifacts { .. }
@@ -78,8 +85,13 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
         ) => Role::Compute,
         _ => Role::Admin,
     };
-    let api = Api::new(&cli.server, cli.allow_http, role, namespace)?;
+    let server = cli.server.as_deref().unwrap_or("http://127.0.0.1:17443");
+    let api = Api::new(server, cli.allow_http, role, namespace)?;
     let response: Value = match command {
+        Command::Workspace(cmd) => return crate::workspaces::execute(&api, cmd, json),
+        Command::Group(cmd) => return crate::groups::execute(&api, cmd, json),
+        Command::Pool(options) => return crate::pool::execute(&api, options, json),
+        Command::Mcp(options) => return crate::mcp::execute(api, options),
         Command::Run(args) => return jobs::run(&api, args, json),
         Command::Wait { id } => return jobs::wait(&api, api.get(&["jobs", &id])?, None, json),
         Command::ConfirmStopped {
@@ -182,7 +194,11 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
         Command::Get(Resource::ServiceNodes) => api.get(&["service-nodes"])?,
         Command::Apply(input) | Command::Stack(Stack::Apply(input)) => api.apply(input.load()?)?,
         Command::Stack(Stack::Action(action)) | Command::App(action) => service(&api, action)?,
-        Command::Parse(_) | Command::Compose(_) | Command::Validate(_) | Command::HostDns(_) => {
+        Command::Parse(_)
+        | Command::Compose(_)
+        | Command::Validate(_)
+        | Command::HostDns(_)
+        | Command::Worker(_) => {
             unreachable!()
         }
     };

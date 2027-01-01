@@ -5,6 +5,9 @@
 | 想做什么 | 从哪里开始 |
 | --- | --- |
 | 在自己的电脑上走通一次验证 | [运行第一个任务](quick-start.md) |
+| 让闲置机器分担验证工作 | [加入计算池](join.md) · [查看负载](pool.md) |
+| 把同一份代码交给多个 Worker 并行验证 | [保存工作区](workspace-cli.md) · [运行任务组](group-cli.md) |
+| 在 Agent 客户端里调用 orch | [MCP 接入](mcp.md) |
 | 把两个工作目录分发给不同机器 | [多节点验证](distributed.md) |
 | 部署服务并验证新版本 | [部署与运维](services.md) |
 | 维护多个控制节点 | [Raft 与数据恢复](raft.md) |

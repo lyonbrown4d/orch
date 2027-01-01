@@ -1,4 +1,4 @@
-mod transfer;
+pub(crate) mod transfer;
 
 use std::path::PathBuf;
 
@@ -15,6 +15,16 @@ pub struct Run {
     #[arg(long, default_value = ".")]
     workspace: PathBuf,
 
+    /// Upload the entire snapshot without checking the controller blob cache.
+    #[arg(long)]
+    no_cache: bool,
+
+    #[command(flatten)]
+    options: RunOptions,
+}
+
+#[derive(Args)]
+pub(crate) struct RunOptions {
     /// Linux, windows or darwin (macos).
     #[arg(long, value_parser = os)]
     os: Option<String>,
@@ -47,13 +57,9 @@ pub struct Run {
     #[arg(long)]
     key: Option<String>,
 
-    /// Upload the entire snapshot without checking the controller blob cache.
-    #[arg(long)]
-    no_cache: bool,
-
     /// Return the job ID immediately.
     #[arg(short, long)]
-    detach: bool,
+    pub(crate) detach: bool,
 
     /// Executable and arguments, passed separately without a local shell.
     #[arg(last = true, required = true, num_args = 1..)]
@@ -96,33 +102,40 @@ fn memory(s: &str) -> Result<u64, String> {
         .ok_or_else(|| "expected positive MiB or GiB (for example 512 or 4Gi)".to_owned())
 }
 
+impl RunOptions {
+    pub(crate) fn request<S>(self, snapshot: S) -> Result<Submit<S>> {
+        ensure!(
+            self.cpu > 0 && (1..=86400).contains(&self.timeout_secs),
+            "cpu must be positive and timeout between 1 and 86400 seconds"
+        );
+        Ok(Submit {
+            snapshot,
+            argv: self.argv,
+            os: self.os,
+            arch: self.arch,
+            toolchains: self.toolchains,
+            cpu: self.cpu,
+            memory_mb: self.memory_mb,
+            timeout_secs: self.timeout_secs,
+            artifacts: self.artifacts,
+            key: self.key.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        })
+    }
+}
+
 pub fn run(api: &Api, args: Run, json: bool) -> Result<i32> {
-    ensure!(
-        args.cpu > 0 && (1..=86400).contains(&args.timeout_secs),
-        "cpu must be positive and timeout between 1 and 86400 seconds"
-    );
     let snapshot = orch_workspace::capture(&args.workspace)
         .map_err(anyhow::Error::msg)
         .context("could not capture workspace")?;
-    let request = Submit {
-        snapshot,
-        argv: args.argv,
-        os: args.os,
-        arch: args.arch,
-        toolchains: args.toolchains,
-        cpu: args.cpu,
-        memory_mb: args.memory_mb,
-        timeout_secs: args.timeout_secs,
-        artifacts: args.artifacts,
-        key: args.key.unwrap_or_else(|| Uuid::new_v4().to_string()),
-    };
+    let detach = args.options.detach;
+    let request = args.options.request(snapshot)?;
     let receipt = transfer::submit(api, &request, args.no_cache)
         .with_context(|| format!("submission failed (retry key {})", request.key))?;
     ensure!(
         receipt.job.snapshot_id == request.snapshot.id,
         "server returned a different workspace snapshot"
     );
-    if args.detach {
+    if detach {
         if json {
             print_json(&receipt)?;
         } else {
@@ -149,7 +162,7 @@ mod tests {
                 panic!("expected run")
             };
             assert_eq!(args.no_cache, disabled);
-            assert_eq!(args.argv, ["cargo", "--no-cache"]);
+            assert_eq!(args.options.argv, ["cargo", "--no-cache"]);
         }
     }
 
@@ -170,8 +183,8 @@ mod tests {
         let crate::commands::Command::Run(args) = cli.command else {
             panic!("expected run")
         };
-        assert_eq!(args.toolchains, ["rust", "go"]);
-        assert_eq!(args.argv, ["go", "test"]);
+        assert_eq!(args.options.toolchains, ["rust", "go"]);
+        assert_eq!(args.options.argv, ["go", "test"]);
     }
 
     #[test]

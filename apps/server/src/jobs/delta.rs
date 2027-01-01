@@ -17,7 +17,7 @@ use orch_workspace::{Transfer, TransferError, valid_blob_id};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
-type Blobs = Cache<String, Arc<str>>;
+pub(super) type Blobs = Cache<String, Arc<str>>;
 
 pub(super) fn cache() -> Blobs {
     Cache::builder()
@@ -63,19 +63,24 @@ pub(super) async fn submit(
     Extension(cache): Extension<Blobs>,
     Json(req): Json<Submit<Transfer>>,
 ) -> Result<Json<Job>> {
-    let snapshot = req
-        .snapshot
-        .resolve(|id| cache.get(id))
-        .map_err(|e| match e {
-            TransferError::Missing => Error::cache_miss(),
-            TransferError::Invalid(reason) => Error::bad(reason),
-        })?;
+    let snapshot = resolve(&cache, &req.snapshot)?;
     let job = enqueue(&kv, &req.with_snapshot(snapshot)).await?;
     wake.notify();
-    for (id, data) in req.snapshot.blobs {
+    remember(&cache, req.snapshot);
+    Ok(job)
+}
+
+pub(super) fn resolve(cache: &Blobs, transfer: &Transfer) -> Result<orch_model::Snapshot> {
+    transfer.resolve(|id| cache.get(id)).map_err(|e| match e {
+        TransferError::Missing => Error::cache_miss(),
+        TransferError::Invalid(reason) => Error::bad(reason),
+    })
+}
+
+pub(super) fn remember(cache: &Blobs, transfer: Transfer) {
+    for (id, data) in transfer.blobs {
         cache.insert(id, data.into());
     }
-    Ok(job)
 }
 
 pub(super) async fn poll(
@@ -86,7 +91,7 @@ pub(super) async fn poll(
 ) -> Result<Json<Option<Lease<Transfer>>>> {
     check_ids(&req.cached, MAX_ADVERTISED_BLOBS)?;
     let cached: HashSet<_> = req.cached.into_iter().collect();
-    let lease = worker::acquire(kv, wake, wait, req.poll).await?;
+    let lease = super::pool::observe(req.load, worker::acquire(kv, wake, wait, req.poll)).await?;
     Ok(Json(lease.map(|lease| {
         let transfer = Transfer::select(&lease.submit.snapshot, |id| !cached.contains(id));
         Lease {

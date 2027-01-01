@@ -11,6 +11,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Cache {
+    sampler: crate::utilization::Sampler,
     blobs: BTreeMap<String, Arc<str>>,
     expires: Option<Instant>,
 }
@@ -29,6 +30,7 @@ impl Cache {
         let payload = DeltaPoll {
             poll: request.clone(),
             cached: self.blobs.keys().cloned().collect(),
+            load: self.sampler.sample().await,
         };
         let route = format!("poll-delta?wait_ms={wait_ms}");
         let reply: Option<Lease<Transfer>> = control.post(&route, &payload).await?;

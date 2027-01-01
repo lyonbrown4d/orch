@@ -9,6 +9,7 @@ mod lease;
 mod logs;
 mod recovery;
 mod transfer;
+mod utilization;
 
 use client::Control;
 use execution::failed;

@@ -1,8 +1,11 @@
 mod api;
+mod compute;
 mod config;
+mod content;
 mod gateway;
 mod jobs;
 mod service_api;
+mod volumes;
 
 use anyhow::{Context, Result};
 use orch_consensus::Kv;
@@ -23,8 +26,21 @@ fn worker(cfg: &config::Config, server: String) -> Result<orch_worker::Config> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut cfg = config::load()?;
+    let cfg = config::load()?;
     let _telemetry = orch_observability::init()?;
+    let (storage, period) = compute::start(&cfg).await?;
+    let result = serve(cfg, storage.clone(), period).await;
+    if let Some(storage) = storage {
+        storage.shutdown().await?;
+    }
+    result
+}
+
+async fn serve(
+    mut cfg: config::Config,
+    storage: Option<orch_storage::Storage>,
+    period: std::time::Duration,
+) -> Result<()> {
     if cfg.worker_only {
         return orch_worker::run(worker(
             &cfg,
@@ -88,12 +104,14 @@ async fn main() -> Result<()> {
         None
     };
     let announcement = cfg.public_url.clone().filter(|_| cfg.advertise);
-    let router = api::build(cfg, kv.clone(), discovery).await?;
+    let compute = compute::Kv::new(kv.clone(), storage);
+    let router = api::build(cfg, kv.clone(), discovery, compute.clone()).await?;
     let _advertisement = announcement
         .as_deref()
         .map(orch_rendezvous::advertise)
         .transpose()?;
-    let sweep = tokio::spawn(jobs::reap(kv.clone()));
+    let monitor = compute::monitor(compute.clone(), period);
+    let sweep = tokio::spawn(jobs::reap(compute));
     tracing::info!(%addr,%scheme,"orch listening");
     let result = if let Some(w) = local {
         let (stop, drain) = tokio::sync::oneshot::channel::<()>();
@@ -112,6 +130,10 @@ async fn main() -> Result<()> {
         gateway::serve(listener, router).await
     };
     sweep.abort();
+    if let Some(monitor) = monitor {
+        monitor.abort();
+        let _ = monitor.await;
+    }
     kv.shutdown().await.map_err(anyhow::Error::msg)?;
     result
 }

@@ -6,12 +6,12 @@ use super::{
     worker,
 };
 use crate::api::{Error, Result};
+use crate::compute::Kv;
 use axum::{
     Extension, Json,
     extract::{Query, State},
 };
 use moka::sync::Cache;
-use orch_consensus::Kv;
 use orch_model::{DeltaPoll, Job, Lease, MAX_ADVERTISED_BLOBS, Submit};
 use orch_workspace::{Transfer, TransferError, valid_blob_id};
 use serde::{Deserialize, Serialize};

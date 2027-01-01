@@ -9,11 +9,11 @@ use super::{
     wakeup::Wakeup,
 };
 use crate::api::{Error, Result};
+use crate::compute::Kv;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
 };
-use orch_consensus::Kv;
 use orch_model::{Job, Snapshot, Submit};
 use orch_workspace::{Transfer, valid_blob_id};
 use serde::{Deserialize, Serialize};

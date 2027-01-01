@@ -3,6 +3,7 @@
 mod cluster;
 mod compute;
 mod services;
+mod storage;
 
 // Method, path, credential, summary, request schema (empty for no body), response schema.
 type Operation = (
@@ -19,5 +20,6 @@ pub(super) fn operations() -> impl Iterator<Item = Operation> {
         .iter()
         .chain(services::SERVICES)
         .chain(cluster::CLUSTER)
+        .chain(storage::STORAGE)
         .copied()
 }

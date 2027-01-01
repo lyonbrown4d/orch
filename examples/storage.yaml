@@ -1,0 +1,13 @@
+# Start the controller with --node control --storage examples/storage.yaml.
+# Inject the same ORCH_STORAGE_SECRET in both processes, outside this file.
+# For the worker copy, change node to build-a and bind to 127.0.0.1:17502.
+node: control
+bind: "127.0.0.1:17501"
+peers:
+  control: "127.0.0.1:17501"
+  build-a: "127.0.0.1:17502"
+replicas: 2
+capacity: 1073741824
+interval_secs: 30
+gc_grace_secs: 3600
+# dir defaults to <data_dir>/storage.

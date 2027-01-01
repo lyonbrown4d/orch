@@ -6,7 +6,7 @@ use super::{
     store::{RETRIES, Transaction, record},
 };
 use crate::api::{Error, Result};
-use orch_consensus::Kv;
+use crate::compute::Kv;
 use orch_model::{Job, Node, Poll, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

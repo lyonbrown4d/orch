@@ -84,6 +84,8 @@ fn documented_operations_match_axum_routes() {
     let mut registered = Routes::default();
     for module in [
         include_str!("../../api.rs"),
+        include_str!("../../compute.rs"),
+        include_str!("../../volumes.rs"),
         include_str!("../../jobs.rs"),
         include_str!("../../service_api.rs"),
         include_str!("../../../../../crates/observability/src/lib.rs"),

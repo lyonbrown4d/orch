@@ -22,8 +22,8 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-const MAX_BYTES: usize = 24 * 1024 * 1024;
-const MAX_FILES: usize = 16_384;
+pub const MAX_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_FILES: usize = 16_384;
 const MAX_NAMES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

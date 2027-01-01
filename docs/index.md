@@ -10,6 +10,7 @@
 | 在 Agent 客户端里调用 orch | [MCP 接入](mcp.md) |
 | 把两个工作目录分发给不同机器 | [多节点验证](distributed.md) |
 | 部署服务并验证新版本 | [部署与运维](services.md) |
+| 在受信节点间复制快照、恢复历史目录 | [分布式快照存储](storage.md) |
 | 维护多个控制节点 | [Raft 与数据恢复](raft.md) |
 | 从旧版升级 | [从 Go 版迁移](migration.md) |
 

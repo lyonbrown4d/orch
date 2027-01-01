@@ -7,8 +7,8 @@ use super::{
     queue::{Entry, HISTORY, now},
 };
 use crate::api::{Error, Result};
-use orch_consensus::Kv;
-use orch_model::{Job, Status, Submit};
+use crate::compute::Kv;
+use orch_model::{Job, Snapshot, Status, Submit};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -93,6 +93,15 @@ pub(super) async fn update<T>(
     id: &str,
     change: impl Fn(&mut Entry, &mut Transaction) -> Result<T>,
 ) -> Result<T> {
+    update_with_artifacts(kv, id, None, change).await
+}
+
+pub(super) async fn update_with_artifacts<T>(
+    kv: &Kv,
+    id: &str,
+    artifacts: Option<&Snapshot>,
+    change: impl Fn(&mut Entry, &mut Transaction) -> Result<T>,
+) -> Result<T> {
     for _ in 0..RETRIES {
         let mut tx = Transaction::default();
         let mut e: Entry = tx.get(kv, record(id)).await?.ok_or_else(Error::missing)?;
@@ -160,6 +169,14 @@ pub(super) async fn update<T>(
                 tx.put(format!("{HISTORY}{finished:016x}/{id}"), &e.job.id)?;
             }
             inputs::release(kv, &e.digest, &mut tx).await?;
+            // Publish only after verifying the attempt and ledger. A GC fence
+            // change invalidates the prepared reference, so retry the upload.
+            if let Some(snapshot) = artifacts {
+                let raw = crate::content::encode(kv, snapshot).await?;
+                tx.writes
+                    .push((format!("compute/artifacts/{id}"), Some(raw)));
+                e.artifact = true;
+            }
         }
         tx.put(record(id), &e)?;
         if tx.commit(kv).await? {

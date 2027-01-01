@@ -1,5 +1,6 @@
 //! Exercise the public request/response shapes used by Swagger clients.
 mod compute;
+mod storage;
 mod transfer;
 
 use super::{models, schema, spec};

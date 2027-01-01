@@ -225,7 +225,12 @@ async fn diagnostics(State(s): State<Shared>) -> Result<Json<Value>> {
         "runtimes":runtimes().await.0,"gossip":gossip(State(s)).await.0
     })))
 }
-pub async fn build(cfg: Config, kv: Kv, discovery: Option<Discovery>) -> anyhow::Result<Router> {
+pub async fn build(
+    cfg: Config,
+    kv: Kv,
+    discovery: Option<Discovery>,
+    compute: crate::compute::Kv,
+) -> anyhow::Result<Router> {
     let mut http = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .no_proxy()
@@ -274,7 +279,8 @@ pub async fn build(cfg: Config, kv: Kv, discovery: Option<Discovery>) -> anyhow:
         .route("/api/v1/runtimes", get(runtimes))
         .with_state(s.clone())
         .merge(services)
-        .merge(jobs::router(kv))
+        .merge(crate::compute::routes(compute.clone()))
+        .merge(jobs::router(compute))
         .merge(gateway::docs());
     Ok(orch_observability::instrument(router)
         .layer(DefaultBodyLimit::max(LIMIT))

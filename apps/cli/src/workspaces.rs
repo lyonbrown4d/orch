@@ -1,6 +1,7 @@
 //! Named snapshots are optimistic references. Every destructive operation and
 //! every run names the exact revision the caller observed.
 mod checkout;
+pub(crate) use checkout::restore;
 #[cfg(test)]
 mod tests;
 
@@ -76,7 +77,7 @@ pub(crate) struct Pin {
     revision: String,
 }
 
-fn name_arg(s: &str) -> Result<String, String> {
+pub(crate) fn name_arg(s: &str) -> Result<String, String> {
     if s.len() <= 128
         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
         && s.bytes()
@@ -84,7 +85,7 @@ fn name_arg(s: &str) -> Result<String, String> {
     {
         Ok(s.into())
     } else {
-        Err("expected a workspace name of 1–128 ASCII letters, digits, dots, underscores or hyphens starting with a letter or digit".into())
+        Err("expected a name of 1–128 ASCII letters, digits, dots, underscores or hyphens starting with a letter or digit".into())
     }
 }
 

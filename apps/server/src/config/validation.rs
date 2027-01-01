@@ -50,6 +50,9 @@ impl Config {
             );
         }
         ensure!(!self.data_dir.as_os_str().is_empty(), "data_dir is empty");
+        if let Some(path) = &self.storage {
+            ensure!(!path.as_os_str().is_empty(), "storage path is empty");
+        }
         ensure!(
             self.cpu > 0 && self.memory_mb > 0 && self.concurrency > 0,
             "worker capacity must be positive"

@@ -16,6 +16,8 @@ toolchains: []
 # ingress: "127.0.0.1:8080"
 # service_peers:
 #   server-b: "https://server-b.example.org"
+# For the two-node storage example also set node to "control".
+# storage: "examples/storage.yaml"
 # raft: "cluster.json"
 # controllers:
 #   "1": "https://server-a.example.org"

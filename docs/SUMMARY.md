@@ -35,6 +35,7 @@
 # 集群运维
 
 - [Raft 与数据恢复](raft.md)
+- [分布式快照存储](storage.md)
 - [Gossip 发现](discovery.md)
 - [TLS 与 API](transport.md)
 - [监控与追踪](observability.md)

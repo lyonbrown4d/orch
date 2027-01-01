@@ -25,6 +25,8 @@ fn parameters(method: &str, path: &str) -> Vec<Value> {
     {
         let values = if name == "name" && path.starts_with("/workspaces/") {
             schema("WorkspaceName")
+        } else if name == "name" && path.starts_with("/storage/volumes/") {
+            schema("VolumeName")
         } else if name == "id" && path.starts_with("/groups/") {
             schema("GroupId")
         } else if name == "action" && path.starts_with("/workloads/") {
@@ -88,6 +90,14 @@ fn parameters(method: &str, path: &str) -> Vec<Value> {
             "description":"Must match the current revision of this workspace.",
             "schema":schema("WorkspaceRevision")
         }));
+    } else if path == "/storage/volumes/{name}" && matches!(method, "get" | "delete") {
+        let delete = method == "delete";
+        params.push(json!({
+            "name":if delete { "expected_version" } else { "version" },
+            "in":"query","required":delete,"schema":schema("VolumeVersion"),
+            "description":if delete { "Must match the current volume version." }
+                else { "Omit for the latest version." }
+        }));
     } else if path == "/events" {
         for name in ["app", "workload", "node"] {
             params.push(json!({"name":name,"in":"query","schema":schema("string")}));
@@ -116,6 +126,15 @@ fn spec() -> Value {
         if !input.is_empty() {
             let required = !matches!(input, "Operation" | "WorkloadOperation");
             op["requestBody"] = json!({"required":required,"content":{"application/json":{"schema":schema(input)}}});
+        }
+        if path == "/storage" || path.starts_with("/storage/") {
+            op["responses"]["503"] = json!({"description":"Storage is disabled or unavailable."});
+        }
+        if path == "/storage/volumes/{name}" {
+            if method != "post" {
+                op["responses"]["404"] = json!({"description":"Volume or version not found."});
+            }
+            op["responses"]["409"] = json!({"description":"Volume version changed or conflict."});
         }
         if matches!(path, "/worker/poll" | "/worker/poll-delta") {
             op["responses"]["400"] = json!({

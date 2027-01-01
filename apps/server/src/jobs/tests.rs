@@ -2,11 +2,11 @@ use super::{
     Page, artifacts, cancel, finish, heartbeat, job, list, nodes::Ledger, poll, read, retention,
     store::Transaction, submit, update, worker::log_lines,
 };
+use crate::compute::Kv;
 use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use orch_consensus::Kv;
 use orch_model::{Finish, Heartbeat, Lease, Node, Poll, Status, Submit};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -279,3 +279,5 @@ async fn explicit_confirmation_releases_slot_but_never_invents_a_result() {
     assert_eq!(claim.id, second.id);
     kv.shutdown().await.unwrap();
 }
+
+mod storage;

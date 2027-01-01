@@ -1,6 +1,7 @@
 //! Stage every command and exactly one snapshot reference-count increment.
 //! No member is visible until all the records and indexes have committed.
 use super::{Group, MAX_MEMBERS, Plan, find, group_key};
+use crate::compute::Kv;
 use crate::{
     api::{Error, Result},
     jobs::{
@@ -10,7 +11,6 @@ use crate::{
         validate_command,
     },
 };
-use orch_consensus::Kv;
 use orch_model::{Snapshot, Submit};
 use orch_workspace::Transfer;
 use serde::{Deserialize, Serialize};

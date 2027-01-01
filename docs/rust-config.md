@@ -48,6 +48,7 @@ environment variables and CLI flags in that order. For example,
 | `seeds` | `ORCH_SEEDS` | Comma-separated IP and port pairs or repeated `--seed` flags |
 | `gossip_secret` | `ORCH_GOSSIP_SECRET` | Shared discovery secret of exactly 32 bytes when gossip is enabled |
 | `gossip_auto_join` | `ORCH_GOSSIP_AUTO_JOIN` | Opt in to discovery-based join |
+| `storage` | `ORCH_STORAGE` | Path to a separate [snapshot storage configuration](storage.md). Equivalent to `--storage PATH`. Disabled by default |
 | `raft` | `ORCH_RAFT` | Path to a separate Raft JSON document |
 | `controllers` | `ORCH_CONTROLLERS` | Numeric IDs to API endpoints. Repeat `--raft-controller ID=URL` |
 | `service_peers` | `ORCH_SERVICE_PEERS` | Service node names to API endpoints. Repeat `--service-peer NAME=URL` |
@@ -67,6 +68,15 @@ non-loopback IP requires `--allow-remote`, a separate admin credential,
 and both `ORCH_TLS_CERT` and `ORCH_TLS_KEY` pointing to a PEM certificate
 chain and private key for the [API gateway](transport.md). For a private CA, configure
 `ORCH_CA_FILE` on the compute worker. Keep private keys outside workspaces.
+
+## Snapshot storage
+
+Use the [loopback example](examples.md#storageyaml) with `--node control --storage examples/storage.yaml`.
+Configure all controllers and each participating worker with the same static
+peer map, replica count and dedicated `ORCH_STORAGE_SECRET`. Each member uses
+its own node name, UDP listener and storage directory. A worker with the
+shared secret is trusted with the entire pool. See the [setup and recovery
+guide](storage.md) before enabling this experimental backend.
 
 ## Sharing capacity
 

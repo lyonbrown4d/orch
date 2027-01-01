@@ -20,12 +20,12 @@ use worker::heartbeat;
 use worker::{finish, poll};
 
 use crate::api::{Error, Result};
+use crate::compute::Kv;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use orch_consensus::Kv;
 use orch_model::{Job, Node, Snapshot, Status, Submit};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -198,7 +198,7 @@ async fn artifacts(State(kv): State<Kv>, Path(id): Path<String>) -> Result<Json<
         .get(&format!("compute/artifacts/{id}"))
         .await?
         .ok_or_else(Error::missing)?;
-    Ok(Json(serde_json::from_str(&s)?))
+    Ok(Json(crate::content::decode(&kv, &s).await?))
 }
 
 async fn cancel(State(kv): State<Kv>, Path(id): Path<String>) -> Result<Json<Job>> {

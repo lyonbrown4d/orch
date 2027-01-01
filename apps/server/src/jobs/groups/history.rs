@@ -1,6 +1,7 @@
 //! The first tasks may finish days before the last. Process each expiry
 //! marker once, retaining all group records until every member can be pruned.
 use super::{Plan, group_key};
+use crate::compute::Kv;
 use crate::{
     api::Result,
     jobs::{
@@ -8,7 +9,6 @@ use crate::{
         store::{Transaction, record},
     },
 };
-use orch_consensus::Kv;
 use std::collections::BTreeMap;
 
 const HISTORY: &str = "compute/group-history/";

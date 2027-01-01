@@ -163,6 +163,26 @@ and it continues until interrupted unless you supply a positive count.
 Readiness, service waits and watch intervals accept seconds or whole minutes.
 Use `orch host-dns plan` to preview local resolver changes before installation.
 
+## Replicated snapshot volumes
+
+With [snapshot storage](storage.md) enabled, administrators can store a
+directory and retrieve a retained version into a new directory. These
+volumes are cluster-wide. Use `orch get volumes` to inspect service mounts.
+
+```sh
+orch storage status
+orch storage reconcile
+orch volume list
+orch volume push demo --source ./export --expected-version 0 --retain 5
+orch volume pull demo --output ./restored
+```
+
+Use zero only for creation. For an update, pass the latest version returned
+by `list` or `push`. Each push keeps the newest 1–64 versions, default 5.
+Use `pull --version N` to select an older one. The command
+`orch volume delete demo --expected-version N` removes all retained versions
+when N is current. Recreating the name continues the version sequence.
+
 ## Service namespaces
 
 Use `--namespace qa`, `-n qa` or `ORCH_NAMESPACE=qa` to group service keys.

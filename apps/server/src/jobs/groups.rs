@@ -14,13 +14,13 @@ use super::{
     workspaces,
 };
 use crate::api::{Error, Result};
+use crate::compute::Kv;
 use admission::{Batch, Request};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
 };
 pub(super) use history::{archive, prune};
-use orch_consensus::Kv;
 use orch_model::Job;
 use serde::{Deserialize, Serialize};
 use summary::Outcome;

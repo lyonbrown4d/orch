@@ -3,15 +3,15 @@
 use super::{
     inputs,
     queue::now,
-    store::{Transaction, update},
+    store::{Transaction, update, update_with_artifacts},
     wakeup::{Wait, Wakeup},
 };
 use crate::api::{Error, Result};
+use crate::compute::Kv;
 use axum::{
     Extension, Json,
     extract::{Query, State},
 };
-use orch_consensus::Kv;
 use orch_model::{Ack, Finish, Heartbeat, Lease, Poll, Status};
 use serde::{Deserialize, Serialize};
 
@@ -150,17 +150,15 @@ pub(super) async fn finish(State(kv): State<Kv>, Json(f): Json<Finish>) -> Resul
     if let Some(s) = &f.artifacts {
         orch_workspace::validate(s).map_err(Error::bad)?;
     }
-    let offset = update(&kv, &f.id, |e, tx| {
+    let offset = update_with_artifacts(&kv, &f.id, f.artifacts.as_ref(), |e, _| {
         e.verify(&f.attempt)?;
         if e.job.finished_ms.is_some() {
             return Ok(e.log_offset);
         }
-        if e.job.status == Status::Reserved && (f.exit_code.is_some() || f.error.is_none()) {
+        if e.job.status == Status::Reserved
+            && (f.exit_code.is_some() || f.error.is_none() || f.artifacts.is_some())
+        {
             return Err(Error::conflict("attempt was never authorized to execute"));
-        }
-        if let Some(s) = &f.artifacts {
-            tx.put(format!("compute/artifacts/{}", f.id), s)?;
-            e.artifact = true;
         }
         e.job.exit_code = f.exit_code;
         let status = if e.job.cancel_requested {

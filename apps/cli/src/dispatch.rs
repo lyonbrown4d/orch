@@ -88,6 +88,8 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
     let server = cli.server.as_deref().unwrap_or("http://127.0.0.1:17443");
     let api = Api::new(server, cli.allow_http, role, namespace)?;
     let response: Value = match command {
+        Command::Storage(cmd) => cmd.execute(&api)?,
+        Command::Volume(cmd) => cmd.execute(&api)?,
         Command::Workspace(cmd) => return crate::workspaces::execute(&api, cmd, json),
         Command::Group(cmd) => return crate::groups::execute(&api, cmd, json),
         Command::Pool(options) => return crate::pool::execute(&api, options, json),

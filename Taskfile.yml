@@ -59,6 +59,11 @@ tasks:
     cmds:
       - task: build
       - pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug {{.CLI_ARGS}}
+  smoke:storage:
+    desc: Verify two disposable storage peers, replica loss and volume recovery
+    cmds:
+      - task: build
+      - pwsh -NoProfile -File scripts/rust-smoke-storage.ps1 -BinDir target/debug
   smoke:local-raft-forwarding:
     desc: Exercise a temporary three-voter cluster and failover
     cmds:

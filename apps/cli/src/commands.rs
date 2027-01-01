@@ -110,6 +110,12 @@ pub(crate) enum Command {
     /// Inspect or change the cluster membership.
     #[command(subcommand)]
     Raft(Raft),
+    /// Inspect or repair distributed storage (cluster admin).
+    #[command(subcommand)]
+    Storage(crate::storage::Storage),
+    /// Manage cluster-wide versioned snapshot volumes (cluster admin).
+    #[command(subcommand)]
+    Volume(crate::storage::Volume),
     /// Inspect discovered peers.
     #[command(subcommand)]
     Gossip(Gossip),

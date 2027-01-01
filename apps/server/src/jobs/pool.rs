@@ -11,8 +11,8 @@ use super::{
     queue::{LEASE_MS, QUEUED, now},
 };
 use crate::api::Result;
+use crate::compute::Kv;
 use axum::{Json, extract::State};
-use orch_consensus::Kv;
 use orch_model::{HostLoad, Node};
 use serde::Serialize;
 

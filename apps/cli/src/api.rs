@@ -151,6 +151,8 @@ mod tests {
             ("apps/db/revisions", Some("namespace=ci")),
             ("workloads/db/pg/restart", Some("namespace=ci")),
             ("events", Some("namespace=ci")),
+            ("storage", None),
+            ("storage/volumes/db", None),
             ("jobs/db/logs", None),
             ("health", None),
         ] {

@@ -49,6 +49,9 @@ jobs:
       - name: Isolated service and compute smoke
         shell: pwsh
         run: ./scripts/rust-smoke.ps1 -BinDir target/debug
+      - name: Replicated snapshot volumes on isolated loopback nodes
+        shell: pwsh
+        run: ./scripts/rust-smoke-storage.ps1 -BinDir target/debug
       - name: Raft smoke
         if: runner.os == 'Linux'
         shell: pwsh

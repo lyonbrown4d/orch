@@ -2,7 +2,7 @@
 //! count, metadata and queue transition commit in the same Raft operation.
 use super::store::Transaction;
 use crate::api::{Error, Result};
-use orch_consensus::Kv;
+use crate::compute::Kv;
 use orch_model::{Snapshot, Submit};
 use sha2::{Digest, Sha256};
 
@@ -47,7 +47,8 @@ pub(super) async fn retain_snapshots(
     let key = refs(id);
     let count: Option<u64> = tx.get(kv, key.clone()).await?;
     if count.is_none() {
-        tx.put(snapshot(id), data)?;
+        let raw = crate::content::encode(kv, data).await?;
+        tx.writes.push((snapshot(id), Some(raw)));
     }
     let next = count
         .unwrap_or(0)
@@ -58,12 +59,10 @@ pub(super) async fn retain_snapshots(
 
 pub(super) async fn load_snapshot(kv: &Kv, id: &str) -> Result<Snapshot> {
     let bytes = kv.get(&snapshot(id)).await?.ok_or_else(Error::missing)?;
-    let data: Snapshot = serde_json::from_str(&bytes)?;
+    let data = crate::content::decode(kv, &bytes).await?;
     if data.id != id {
         return Err(Error::conflict("stored snapshot identity mismatch"));
     }
-    orch_workspace::validate(&data)
-        .map_err(|_| Error::conflict("stored snapshot content mismatch"))?;
     Ok(data)
 }
 
@@ -82,12 +81,7 @@ pub(super) async fn load(kv: &Kv, digest: &str) -> Result<Submit> {
         let data = load_snapshot(kv, &command.snapshot).await?;
         return Ok(command.with_snapshot(data));
     }
-    let bytes = kv
-        .get(&snapshot(&command.snapshot))
-        .await?
-        .ok_or_else(Error::missing)?;
-    let data: Snapshot = serde_json::from_str(&bytes)?;
-    drop(bytes);
+    let data = load_snapshot(kv, &command.snapshot).await?;
     let request = command.with_snapshot(data);
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, &request)?;

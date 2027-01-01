@@ -32,7 +32,7 @@ TLS authenticates the server. Clients identify themselves with bearer
 tokens. Give compute workers their dedicated `ORCH_WORKER_TOKEN` and keep
 administrative credentials off those hosts. See [server settings](rust-config.md)
 for the complete list. This TLS configuration covers the control API only.
-Protect separate Raft, discovery, and service ingress listeners independently.
+Protect separate Raft, discovery, storage and service ingress listeners independently.
 
 ## API reference
 
@@ -47,7 +47,7 @@ service lifecycle and cluster membership changes.
 | Public | Documentation, liveness, readiness and local service health |
 | Compute | Jobs, compute nodes, diagnostics and runtime discovery |
 | Worker | Compute poll, heartbeat and finish only |
-| Admin | Compute operations, service management, internal service dispatch, cluster administration and metrics |
+| Admin | Compute operations, service management, internal service dispatch, cluster administration, [snapshot storage](storage.md) and metrics |
 
 `GET /api/v1/health` returns HTTP 200 even for degraded service health.
 Inspect `healthy` and `degraded` in its JSON body. Only the leader checks

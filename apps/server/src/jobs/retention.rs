@@ -6,7 +6,7 @@ use super::{
     store::{Transaction, identity, read, record, update},
 };
 use crate::api::Result;
-use orch_consensus::Kv;
+use crate::compute::Kv;
 use std::time::Duration;
 
 pub(super) const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;

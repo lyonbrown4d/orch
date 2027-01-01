@@ -206,3 +206,39 @@ fn peer_id_must_be_unique() {
     assert_eq!(cfg.controllers.len(), 2);
     assert_eq!(cfg.controllers[&1], "https://server.example.org");
 }
+
+#[test]
+fn storage_is_opt_in_for_controllers_and_workers() {
+    let auth = [("ORCH_TOKEN", "client")];
+    assert!(parse(&[], &auth).unwrap().storage.is_none());
+    assert!(parse(&["--storage", ""], &auth).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.toml");
+    std::fs::write(&path, "storage = 'file.yaml'").unwrap();
+    let file = ["--config", path.to_str().unwrap()];
+    let env = [auth[0], ("ORCH_STORAGE", "env.toml")];
+    let cli = [file[0], file[1], "--storage", "cli.json"];
+    for (args, vars, expected) in [
+        (&file[..], &auth[..], "file.yaml"),
+        (&file[..], &env[..], "env.toml"),
+        (&cli[..], &env[..], "cli.json"),
+    ] {
+        assert_eq!(
+            parse(args, vars).unwrap().storage.as_deref(),
+            Some(Path::new(expected))
+        );
+    }
+    let worker = parse(
+        &[
+            "--worker-only",
+            "--controller",
+            "http://127.0.0.1:17443",
+            "--storage",
+            "worker.yaml",
+        ],
+        &[("ORCH_WORKER_TOKEN", "worker")],
+    )
+    .unwrap();
+    assert_eq!(worker.storage.as_deref(), Some(Path::new("worker.yaml")));
+}

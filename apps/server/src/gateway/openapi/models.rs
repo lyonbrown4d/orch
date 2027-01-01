@@ -1,6 +1,7 @@
 mod cluster;
 mod compute;
 mod services;
+mod storage;
 
 use serde_json::{Value, json};
 
@@ -21,5 +22,6 @@ pub(super) fn models() -> Value {
     compute::register(&mut types);
     cluster::register(&mut types);
     services::register(&mut types);
+    storage::register(&mut types);
     types
 }

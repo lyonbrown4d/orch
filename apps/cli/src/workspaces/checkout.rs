@@ -29,6 +29,10 @@ fn extract(snapshot: &Snapshot, revision: &str, output: &Path) -> Result<()> {
         snapshot.id == revision,
         "workspace checkout returned a different revision"
     );
+    restore(snapshot, output)
+}
+
+pub(crate) fn restore(snapshot: &Snapshot, output: &Path) -> Result<()> {
     orch_workspace::validate(snapshot).map_err(anyhow::Error::msg)?;
     ensure!(
         output.file_name().is_some(),

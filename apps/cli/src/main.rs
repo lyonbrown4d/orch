@@ -7,6 +7,7 @@ mod mcp;
 mod monitor;
 mod namespace;
 mod pool;
+mod storage;
 mod worker;
 mod workspaces;
 

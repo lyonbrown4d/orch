@@ -83,6 +83,10 @@ orch events
 
 [快速示例](examples/quick-start.orch)使用 Docker，映射主机 8080 端口。其他运行时的依赖和能力见[运行时矩阵](crates/drivers/README.md)。移动服务前检查 `orch get volumes`。调度不会跨机器复制本地卷。
 
+## 分布式快照存储（实验性）
+
+可在 `orch-server` 进程内启用 [iroh 多副本存储](docs/storage.md)，将计算输入、命名工作区、任务产物和管理员推送的目录快照分散保存到受信节点。默认关闭。启用时，所有控制节点都要配置存储，Worker 也可提供磁盘空间。管理端用 `orch storage status` 查看副本，用 `orch volume list` 查看保留的快照版本。快照卷只支持显式推送和拉取，服务挂载、迁移限制保持不变。见[双节点配置](examples/storage.yaml)。
+
 ## 文档
 
 | 场景 | 入口 |

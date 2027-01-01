@@ -1,7 +1,7 @@
 //! Local notifications are hints. Only a committed claim grants a lease.
 use super::nodes;
 use crate::api::{Error, Result};
-use orch_consensus::Kv;
+use crate::compute::Kv;
 use orch_model::Poll;
 use serde::Deserialize;
 use std::time::Duration;

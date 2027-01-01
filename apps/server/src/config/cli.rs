@@ -84,6 +84,9 @@ pub(super) struct Cli {
     /// JSON Raft configuration path.
     #[arg(long)]
     raft: Option<PathBuf>,
+    /// Join native storage with a YAML, JSON or TOML configuration file.
+    #[arg(long, value_name = "PATH")]
+    storage: Option<PathBuf>,
     #[arg(long = "raft-controller", value_name = "ID=URL", value_delimiter = ',')]
     controllers: Option<Vec<String>>,
     #[arg(long = "service-peer", value_name = "NODE=URL", value_delimiter = ',')]

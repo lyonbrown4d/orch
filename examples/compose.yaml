@@ -1,0 +1,5 @@
+name: quick-start
+services:
+  web:
+    image: nginx:alpine
+    ports: ["8080:80"]

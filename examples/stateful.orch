@@ -1,0 +1,40 @@
+# A Redis service with durable data and RedisInsight for browser access.
+# Both services run on one trusted Linux worker. No database port is published.
+name = "cache-stack"
+
+[defaults]
+runtime = "docker"
+node = "${NODE:-local}"
+env = { TZ = "UTC" }
+
+[service.cache]
+kind = "stateful"
+restart_policy = "always"
+rollout_order = 10
+rollout_deadline_secs = 180
+image = "redis:${REDIS_TAG:-7-alpine}"
+command = ["redis-server", "--appendonly", "yes"]
+volumes = { cache-stack-data = "/data" }
+resources = "500m/512Mi"
+health_exec = ["redis-cli", "ping"]
+health_timeout_secs = 45
+restart_delay_secs = 5
+max_restarts = 5
+host = "cache.orch.test"
+
+[service.console]
+kind = "service"
+restart_policy = "on-failure"
+rollout_order = 20
+rollout_deadline_secs = 240
+image = "redis/redisinsight:${CONSOLE_TAG:-latest}"
+depends_on = ["cache"]
+resources = "0.25/512Mi"
+health_port = 5540
+health_timeout_secs = 90
+host = "console.orch.test"
+path = "/"
+port = 5540
+auto_rollback = true
+restart_delay_secs = 10
+max_restarts = 3

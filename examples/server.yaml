@@ -1,0 +1,22 @@
+# Supply ORCH_TOKEN outside this file. This example listens only on loopback.
+bind: "127.0.0.1:17443"
+data_dir: ".orch"
+node: "local"
+allow_remote: false
+
+# No compute tasks run on this server until explicitly enabled.
+local_worker: false
+worker_only: false
+concurrency: 1
+memory_mb: 2048
+toolchains: []
+
+# Optional service listeners and peer URLs
+# dns: "127.0.0.1:1053"
+# ingress: "127.0.0.1:8080"
+# service_peers:
+#   server-b: "https://server-b.example.org"
+# raft: "cluster.json"
+# controllers:
+#   "1": "https://server-a.example.org"
+#   "2": "https://server-b.example.org"

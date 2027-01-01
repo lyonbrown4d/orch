@@ -1,0 +1,20 @@
+[package]
+name = "orch-services"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+orch-drivers = { path = "../drivers" }
+orch-consensus = { path = "../consensus" }
+orch-observability = { path = "../observability" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["sync","rt","time","net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls"] }
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros"] }

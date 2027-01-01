@@ -1,0 +1,15 @@
+[package]
+name = "orch-worker"
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+orch-model = { path = "../model" }
+orch-executor = { path = "../executor" }
+orch-workspace = { path = "../workspace" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "signal", "sync", "time"] }

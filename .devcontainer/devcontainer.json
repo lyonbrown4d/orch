@@ -1,43 +1,14 @@
 {
-  "name": "orch",
-  "build": {
-    "dockerfile": "Dockerfile",
-    "context": ".."
-  },
-
-  "features": {
-    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
-      "version": "latest",
-      "moby": true,
-      "dockerDashComposeVersion": "v2",
-      "installDockerBuildx": true
-    }
-  },
-
+  "name": "orch Rust",
+  "build": { "context": "..", "dockerfile": "Dockerfile" },
   "customizations": {
     "vscode": {
-      "extensions": [
-        "golang.go",
-        "ms-azuretools.vscode-containers"
-      ],
-      "settings": {
-        "go.testFlags": ["-v"],
-        "go.useLanguageServer": true
-      }
+      "extensions": ["rust-lang.rust-analyzer", "tamasfe.even-better-toml", "ms-azuretools.vscode-containers"],
+      "settings": { "rust-analyzer.check.command": "clippy" }
     }
   },
-
-  "postCreateCommand": "go mod download && go version && task --version",
-
+  "postCreateCommand": "cargo fetch --locked && rustc --version && task --version",
   "forwardPorts": [17443],
-  "portsAttributes": {
-    "17443": {
-      "label": "orch-server HTTP",
-      "onAutoForward": "notify"
-    }
-  },
-
-  "containerEnv": {
-    "CGO_ENABLED": "1"
-  }
+  "portsAttributes": { "17443": { "label": "orch API", "onAutoForward": "notify" } },
+  "remoteUser": "dev"
 }

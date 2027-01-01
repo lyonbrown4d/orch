@@ -1,0 +1,43 @@
+name: orch
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+maintainer: orch maintainers <orch@users.noreply.github.com>
+description: Rust service orchestration and sandboxed compute
+license: MIT
+homepage: https://github.com/lyonbrown4d/orch
+contents:
+  - src: ./orch
+    dst: /usr/bin/orch
+    file_info: { mode: 0755 }
+  - src: ./orch-server
+    dst: /usr/bin/orch-server
+    file_info: { mode: 0755 }
+  - src: ./orch-lsp
+    dst: /usr/bin/orch-lsp
+    file_info: { mode: 0755 }
+  - src: ./orch-vpn
+    dst: /usr/bin/orch-vpn
+    file_info: { mode: 0755 }
+  - src: ./linux/orch.env
+    dst: /etc/orch/env
+    type: config|noreplace
+    file_info: { mode: 0600 }
+  - src: ./linux/orch-server.service
+    dst: /usr/lib/systemd/system/orch-server.service
+    file_info: { mode: 0644 }
+  - src: ./README.md
+    dst: /usr/share/doc/orch/packaging.md
+  - src: ./MXC-LICENSE.md
+    dst: /usr/share/doc/orch/MXC-LICENSE.md
+scripts:
+  postinstall: ./linux/postinstall.sh
+  preremove: ./linux/preremove.sh
+  postremove: ./linux/postremove.sh
+overrides:
+  deb:
+    depends: [ca-certificates, libc6, libgcc-s1, libssl3, bubblewrap]
+  rpm:
+    depends: [ca-certificates, glibc, libgcc, openssl-libs, bubblewrap]
+  apk:
+    depends: [ca-certificates, musl, libgcc, libssl3, libcrypto3, bubblewrap]

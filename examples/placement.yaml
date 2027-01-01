@@ -1,0 +1,38 @@
+# The two replicas are separate workloads with distinct placement pins.
+# The ingress proxy needs a route to each workload IP.
+name: edge-site
+workloads:
+  - name: web-a
+    rollout_order: 10
+    rollout_deadline_secs: 120
+    node: "${NODE_A:-server-a}"
+    host: site.orch.test
+    path: /
+    port: 80
+    health_port: 80
+    restart_delay_secs: 3
+    max_restarts: 4
+    auto_rollback: true
+    spec:
+      runtime: docker
+      health_path: /
+      image: "nginx:${TAG:-alpine}"
+      cpu_millis: 250
+      memory_bytes: 134217728
+  - name: web-b
+    rollout_order: 20
+    rollout_deadline_secs: 120
+    node: "${NODE_B:-server-b}"
+    host: site.orch.test
+    path: /
+    port: 80
+    health_port: 80
+    restart_delay_secs: 3
+    max_restarts: 4
+    auto_rollback: true
+    spec:
+      runtime: docker
+      health_path: /
+      image: "nginx:${TAG:-alpine}"
+      cpu_millis: 250
+      memory_bytes: 134217728

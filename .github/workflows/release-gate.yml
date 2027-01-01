@@ -1,66 +1,36 @@
-name: release-gate
-
+name: Rust release gate
 on:
   workflow_dispatch:
-    inputs:
-      include_runtime:
-        description: 'Run container runtime smokes in addition to raft-only checks'
-        required: false
-        type: boolean
-        default: false
-      include_e2e:
-        description: 'Run extended full-chain e2e smoke after baseline and runtime checks'
-        required: false
-        type: boolean
-        default: false
-      include_e2e_dind:
-        description: 'Run full e2e using DinD stack paths for migrate/rebalance/failover coverage'
-        required: false
-        type: boolean
-        default: false
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  release-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+  validation:
+    uses: ./.github/workflows/ci.yml
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install podman for runtime smoke path
-        if: github.event.inputs.include_runtime == 'true'
+      - name: Build and inspect the control-plane image
         run: |
-          sudo apt-get update
-          sudo apt-get install -y podman
-
-      - name: Run local release gate entrypoint
+          docker build -t orch:gate .
+          docker run --rm orch:gate --help
+          docker run --rm --entrypoint /usr/local/bin/orch orch:gate --help
+      - name: Check Docker service lifecycle on an isolated runner
         shell: pwsh
         run: |
-          $cliArgs = @()
-
-          if ('${{ github.event.inputs.include_runtime }}' -eq 'true') {
-            $cliArgs += '-Runtime'
+          docker pull alpine:3.21
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bin = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "orch-gate")
+          $id = docker create orch:gate
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          try {
+            docker cp "${id}:/usr/local/bin/." $bin.FullName
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            docker rm $id | Out-Null
           }
-          if ('${{ github.event.inputs.include_e2e }}' -eq 'true') {
-            $cliArgs += '-E2E'
-          }
-          if ('${{ github.event.inputs.include_e2e_dind }}' -eq 'true') {
-            if (-not ($cliArgs -contains '-E2E')) {
-              $cliArgs += '-E2E'
-            }
-            $cliArgs += '-E2EDind'
-          }
-
-          if ($cliArgs.Count -eq 0) {
-            task release-gate:local
-            return
-          }
-
-          task release-gate:local CLI_ARGS=$($cliArgs -join ' ')
+          ./scripts/rust-smoke.ps1 -BinDir $bin.FullName -Docker

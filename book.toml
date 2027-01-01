@@ -1,0 +1,18 @@
+[book]
+title = "orch 使用手册"
+description = "生产服务调度与 AI Agent 分布式验证"
+language = "zh-CN"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+smart-punctuation = false
+
+[output.html.search]
+enable = true
+limit-results = 20

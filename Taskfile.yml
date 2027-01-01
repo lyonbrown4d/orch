@@ -1,325 +1,81 @@
 version: "3"
-
-vars:
-  GORELEASER_VER: v2.12.2
-
+env:
+  MXC_TELEMETRY_COMPONENT_PATH: ""
 tasks:
-  tidy:
-    desc: "Go: tidy modules"
+  docs:
+    desc: Build the mdBook handbook and check its local links
     cmds:
-      - go mod tidy
-
+      - mdbook build
+      - python scripts/check-book.py target/book
+  default:
+    cmds: [task --list]
+  build:
+    desc: Build the Rust workspace
+    cmds: [cargo build --locked --workspace --bins]
   test:
-    desc: "Go: run tests"
-    cmds:
-      - go test ./...
-
-  lint:
-    desc: "Go: run golangci-lint"
-    cmds:
-      - golangci-lint run ./... --allow-serial-runners
-
+    desc: Run the Rust workspace tests
+    cmds: [cargo test --locked --workspace]
   fmt:
-    desc: "Go: format (gofmt)"
+    desc: Format all crates
+    cmds: [cargo fmt --all]
+  lint:
+    desc: Check Rust formatting and run Clippy
     cmds:
-      - gofmt -w .
-
+      - cargo fmt --all -- --check
+      - cargo clippy --locked --workspace --all-targets
+  validate:
+    desc: Run local release checks
+    cmds:
+      - task: lint
+      - task: test
+      - task: smoke:local
   run-cli:
-    desc: "Run orch CLI (Go)"
+    desc: Run the CLI (task run-cli -- --help)
     cmds:
-      - go run ./cmd/orch-cli {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
+      - cargo run --locked -p orch-cli -- {{.CLI_ARGS}}
   run-server:
-    desc: "Run orch server (Go)"
+    desc: Run the server using ORCH_TOKEN
     cmds:
-      - go run ./cmd/orch-server {{.SERVER_ARGS}}
-    vars:
-      SERVER_ARGS: '{{default "" .SERVER_ARGS}}'
-
-  run-lsp:
-    desc: "Run orch language server (stdio LSP)"
-    cmds:
-      - go run ./cmd/orch-lsp {{.LSP_ARGS}}
-    vars:
-      LSP_ARGS: '{{default "" .LSP_ARGS}}'
-
+      - cargo run --locked -p orch-server -- {{.CLI_ARGS}}
   run-vpn:
-    desc: "Run orch-vpn workstation daemon (dev)"
+    desc: Manage a WireGuard tunnel
     cmds:
-      - go run ./cmd/orch-vpn {{.VPN_ARGS}}
-    vars:
-      VPN_ARGS: '{{default "" .VPN_ARGS}}'
-
-  smoke:local-docker:
-    desc: "Run a local single-node Docker deploy smoke test"
+      - cargo run --locked -p orch-vpn -- {{.CLI_ARGS}}
+  run-lsp:
+    desc: Start the language server on stdio
+    cmds: [cargo run --quiet --locked -p orch-lsp]
+  smoke:local:
+    desc: Start and probe a disposable loopback server
     cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:local-docker-dns:
-    desc: "Run a local Docker workload DNS smoke test"
+      - task: build
+      - python packaging/smoke.py target/debug
+  smoke:e2e:
+    desc: Check local services, DNS, ingress, scheduling and remote jobs
     cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-dns-smoke.ps1 {{.CLI_ARGS}}
-
-  smoke:local-docker-worker-dispatch:
-    desc: "Run a local two-server Docker worker dispatch smoke test"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-worker-dispatch-smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:local-podman:
-    desc: "Run a local single-node Podman deploy smoke test"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-smoke.ps1 -ContainerRuntime podman -Manifest examples/local-podman-smoke.yaml {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:local-podman-dns:
-    desc: "Run a local Podman workload DNS smoke test"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-dns-smoke.ps1 -ContainerRuntime podman -Manifest examples/local-podman-dns-smoke.yaml {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:local-podman-worker-dispatch:
-    desc: "Run a local two-server Podman worker dispatch smoke test"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-worker-dispatch-smoke.ps1 -ContainerRuntime podman -Manifest examples/local-podman-worker-dispatch.yaml {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:local-container-runtimes:
-    desc: "Run available local runtime smoke checks (Docker and Podman)"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/run-container-runtime-smokes.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
+      - task: build
+      - pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug {{.CLI_ARGS}}
   smoke:local-raft-forwarding:
-    desc: "Run a local three-node Raft forwarding smoke test"
+    desc: Exercise a temporary three-voter cluster and failover
     cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-raft-forwarding-smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-  smoke:docker-raft-ingress:
-    desc: "Run a Docker 3-node Raft cluster smoke with whoami behind ingress"
+      - task: build
+      - pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -Cluster
+  smoke:local-docker:
+    desc: Smoke-test a disposable Docker workload with the local engine
     cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-ingress-smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-
-  smoke:docker-raft-placement:
-    desc: "Run a Docker 3-node Raft placement deploy/ingress smoke with a shared Docker daemon"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:docker-raft-placement-dind:
-    desc: "Run the placement Raft migrate/rebalance/failover smoke with one Docker-in-Docker daemon per node"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement -RuntimeIsolation dind {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:docker-raft-rollout:
-    desc: "Run a Docker 3-node Raft rollout auto-rollback smoke with whoami"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-  smoke:docker-raft-nextcloud:
-    desc: "Run a Docker 3-node Raft cluster smoke with Nextcloud, Postgres, and Redis"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario nextcloud {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:docker-raft-seaweed:
-    desc: "Run a Docker 3-node Raft cluster smoke with SeaweedFS master, volume, and filer"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario seaweed {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-  smoke:docker-raft-stack-suite:
-    desc: "Run stacked Docker Raft stack app suite: placement and rollout"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:docker-raft-stack-suite-full:
-    desc: "Run full Docker Raft stack app suite: placement, rollout, nextcloud, and seaweed"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario nextcloud {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario seaweed {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:docker-raft-stack-suite-dind:
-    desc: "Run Docker Raft dind stack suite: placement movement and rollout"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement -RuntimeIsolation dind {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout -RuntimeIsolation dind {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:docker-raft-stack-suite-full-dind:
-    desc: "Run Docker Raft full dind stack suite: placement, rollout, nextcloud, and seaweed"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement -RuntimeIsolation dind {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout -RuntimeIsolation dind {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario nextcloud -RuntimeIsolation dind {{.CLI_ARGS}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario seaweed -RuntimeIsolation dind {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:full-chain:
-    desc: "Run complete local docker deploy -> worker dispatch -> raft forwarding -> shared stack suite"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-worker-dispatch-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-raft-forwarding-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout -TimeoutSeconds {{.STACK_TIMEOUT}}
-    vars:
-      STACK_TIMEOUT: '{{default "300" .STACK_TIMEOUT}}'
-
-  smoke:full-chain-full:
-    desc: "Run complete local docker deploy -> worker dispatch -> raft forwarding -> full shared stack suite"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-worker-dispatch-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-raft-forwarding-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario nextcloud -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario seaweed -TimeoutSeconds {{.STACK_TIMEOUT}}
-    vars:
-      STACK_TIMEOUT: '{{default "300" .STACK_TIMEOUT}}'
-
-  smoke:full-chain-full-dind:
-    desc: "Run complete local docker deploy -> worker dispatch -> raft forwarding -> full DinD stack suite"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-docker-worker-dispatch-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/local-raft-forwarding-smoke.ps1
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario placement -RuntimeIsolation dind -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario rollout -RuntimeIsolation dind -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario nextcloud -RuntimeIsolation dind -TimeoutSeconds {{.STACK_TIMEOUT}}
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/docker-raft-app-smoke.ps1 -Scenario seaweed -RuntimeIsolation dind -TimeoutSeconds {{.STACK_TIMEOUT}}
-    vars:
-      STACK_TIMEOUT: '{{default "300" .STACK_TIMEOUT}}'
-
-  smoke:vagrant:
-    desc: "Run a 3-node Vagrant smoke test (deploy -> status -> delete)"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/vagrant/smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  smoke:systemd-docker:
-    desc: "Run package + systemd install smoke inside a privileged Docker container"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/systemd-docker-smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  vagrant:up:
-    desc: "Start Vagrant Orch cluster"
-    cmds:
-      - vagrant up
-
-  vagrant:halt:
-    desc: "Halt Vagrant Orch cluster"
-    cmds:
-      - vagrant halt
-
-  vagrant:destroy:
-    desc: "Destroy Vagrant Orch cluster"
-    cmds:
-      - vagrant destroy -f
-
-  bench:resources:
-    desc: "Measure orch-server resource usage for idle, cluster, and scheduling scenarios"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/bench-orch-resources.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
-  dsl-parse:
-    desc: "Parse deploy YAML into canonical model"
-    requires:
-      vars: [FILE]
-    cmds:
-      - go run ./cmd/orch-cli parse --file {{.FILE}} {{if .JSON}}--json{{end}}
-
-  dsl-validate:
-    desc: "Validate deploy YAML (exit non-zero on error)"
-    requires:
-      vars: [FILE]
-    cmds:
-      - go run ./cmd/orch-cli validate --file {{.FILE}}
-
-  goreleaser-check:
-    desc: "Validate .goreleaser.yaml"
-    cmds:
-      - go run github.com/goreleaser/goreleaser/v2@{{.GORELEASER_VER}} check
-
+      - task: build
+      - pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -Docker
   release-snapshot:
-    desc: "Archives + deb/rpm/apk snapshot under dist/ (no GitHub publish)"
+    desc: Produce a native release archive
     cmds:
-      - go run github.com/goreleaser/goreleaser/v2@{{.GORELEASER_VER}} release --snapshot --clean
-
-  release-gate:static:
-    desc: "Run beta release gate checks that do not require Docker"
-    cmds:
-      - go mod tidy
-      - task lint
-      - go test ./...
-      - task goreleaser-check
-      - task release-snapshot
-      - task smoke:local-raft-forwarding
-
-
-  release-gate:e2e:
-    desc: "Run extended full chain e2e smoke suite"
-    cmds:
-      - task smoke:full-chain-full
-
-
-  release-gate:full:
-    desc: "Run full local beta gate checks (baseline + runtime smoke + shared e2e)"
-    cmds:
-      - task release-gate:local CLI_ARGS="-Runtime -E2E"
-
-  release-gate:full-dind:
-    desc: "Run full local beta gate checks with DinD runtime movement coverage"
-    cmds:
-      - task release-gate:local CLI_ARGS="-Runtime -E2E -E2EDind"
-
-  release-gate:runtime:
-    desc: "Run baseline + runtime smoke checks"
-    cmds:
-      - task release-gate:local CLI_ARGS="-Runtime"
-
-  release-gate:local:
-    desc: "Run beta release gate checks with optional runtime/e2e toggles"
-    cmds:
-      - pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/release-gate-smoke.ps1 {{.CLI_ARGS}}
-    vars:
-      CLI_ARGS: '{{default "" .CLI_ARGS}}'
-
+      - cargo build --locked --workspace --release --bins
+      - python packaging/archive.py snapshot
   release-gate:
-    desc: "Run full beta release gate checks, including local container-runtime smoke tests"
+    desc: Validate the workspace and smoke-test release binaries
     cmds:
-      - task release-gate:static
-      - task smoke:local-container-runtimes
+      - task: validate
+      - task: smoke:local-raft-forwarding
+      - task: release-snapshot
+      - python packaging/smoke.py target/release
+  image:
+    desc: Build the standalone control-plane image
+    cmds: [docker build -t orch:local .]

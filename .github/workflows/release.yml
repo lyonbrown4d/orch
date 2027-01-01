@@ -1,43 +1,102 @@
-name: release
-
+name: Rust release
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  MXC_TELEMETRY_COMPONENT_PATH: ""
 
 jobs:
-  goreleaser:
-    runs-on: ubuntu-latest
+  gate:
+    uses: ./.github/workflows/release-gate.yml
+  binaries:
+    needs: gate
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 100
     steps:
-      - name: Free disk space
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          docker system prune -af || true
-          df -h
-
       - uses: actions/checkout@v4
+      - name: Build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config cmake clang protobuf-compiler bubblewrap
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          fetch-depth: 0
-
-      - uses: actions/setup-go@v5
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - run: rustup show active-toolchain
+      - run: cargo build --workspace --bins --release --locked
+      - uses: actions/setup-python@v5
         with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Test
-        run: go test ./...
-
-      - name: Clean build cache before release
-        run: go clean -cache -testcache
-
-      - name: Release
-        uses: goreleaser/goreleaser-action@v6
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
         with:
-          version: v2.12.2
-          args: release --clean
+          name: orch-handbook
+          path: target/book
+      - name: Check, then archive the native binaries
+        shell: pwsh
+        run: |
+          python packaging/smoke.py target/release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/archive.py "$env:GITHUB_REF_NAME" --book target/book
+      - name: Package DEB and RPM
+        if: runner.os == 'Linux'
+        run: bash packaging/package.sh "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orch-${{ matrix.image }}
+          path: dist/*
+          if-no-files-found: error
+  alpine:
+    needs: gate
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 100
+    strategy:
+      matrix:
+        image: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package native Alpine artifacts
+        run: bash packaging/package.sh "$GITHUB_REF_NAME" apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orch-musl-${{ matrix.image }}
+          path: dist/*.apk
+          if-no-files-found: error
+  draft:
+    needs: [binaries, alpine]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Verify archive coverage and create draft
+        working-directory: release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              ext=tar.gz
+              if [ "$os" = windows ]; then ext=zip; fi
+              test -s "orch-$GITHUB_REF_NAME-$os-$arch.$ext"
+            done
+          done
+          for ext in deb rpm apk; do
+            test "$(find . -name "*.$ext" | wc -l)" -eq 2
+          done
+          sha256sum -- * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes ./*

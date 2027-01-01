@@ -1,0 +1,18 @@
+[package]
+name = "orch-drivers"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[target.'cfg(not(windows))'.dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }

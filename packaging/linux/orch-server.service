@@ -1,16 +1,23 @@
 [Unit]
-Description=orch control plane server
+Description=orch Rust control plane
 Documentation=https://github.com/lyonbrown4d/orch
-Wants=network-online.target
-After=network-online.target
+After=network.target
 
 [Service]
 Type=simple
-EnvironmentFile=-/etc/orch/env
-ExecStart=/usr/bin/orch-server
+EnvironmentFile=/etc/orch/env
+ExecStart=/usr/bin/orch-server --bind 127.0.0.1:17443 --data-dir /var/lib/orch-rs
+WorkingDirectory=/var/lib/orch-rs
+DynamicUser=yes
+StateDirectory=orch-rs
+StateDirectoryMode=0700
+UMask=0077
 Restart=on-failure
-RestartSec=5s
-StateDirectory=orch
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
 
 [Install]
 WantedBy=multi-user.target

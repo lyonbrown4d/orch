@@ -1,0 +1,10 @@
+[package]
+name = "orch-lsp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+orch-manifest = { path = "../../crates/manifest" }
+lsp-server = "0.7"
+serde_json = "1"

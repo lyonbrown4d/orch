@@ -1,0 +1,22 @@
+[package]
+name = "orch-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "orch"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive", "env"] }
+ctrlc = "3"
+orch-hostdns = { path = "../../crates/hostdns" }
+orch-manifest = { path = "../../crates/manifest" }
+orch-model = { path = "../../crates/model" }
+orch-workspace = { path = "../../crates/workspace" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls-native-roots"] }
+serde = "1"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

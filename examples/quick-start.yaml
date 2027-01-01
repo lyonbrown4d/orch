@@ -1,0 +1,8 @@
+name: quick-start
+workloads:
+  - name: web
+    spec:
+      runtime: docker
+      image: nginx:alpine
+      ports:
+        8080: 80

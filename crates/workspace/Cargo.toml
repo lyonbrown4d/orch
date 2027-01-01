@@ -1,0 +1,18 @@
+[package]
+name = "orch-workspace"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+base64 = "0.22"
+cap-std = "4"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+unicode-normalization = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

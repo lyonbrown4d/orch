@@ -1,0 +1,13 @@
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!apps
+!apps/**
+!crates
+!crates/**
+**/.env
+**/target
+**/target/**
+**/*.key
+**/*.pem

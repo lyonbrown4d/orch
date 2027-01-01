@@ -17,6 +17,8 @@ orch 用同一个 Rust 控制面调度两类工作负载。
 
 安装 Rust 和对应平台的本地编译工具。Windows 使用 MSVC。Linux 构建依赖见 [CI](.github/workflows/ci.yml)。
 
+Rust 单文件上限为 **300 行**，超限按职责拆分。通用能力优先复用成熟第三方库。详见[工程规范与检查](docs/verification.md)。运行 `task lint` 可一次检查格式、行数和 Clippy。
+
 ```sh
 cargo build --locked --workspace --bins
 cargo test --locked --workspace

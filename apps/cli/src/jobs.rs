@@ -1,3 +1,5 @@
+mod submit;
+
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -5,137 +7,35 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::{thread, time::Duration};
+pub use submit::{Run, run};
 
-use anyhow::{Context, Result, ensure};
-use clap::Args;
-use orch_model::{Job, Snapshot, Status, Submit};
+use anyhow::{Context, Result};
+use orch_model::{Job, Snapshot, Status};
 use reqwest::Method;
-use uuid::Uuid;
 
 use crate::{
     api::{Api, send},
     print_json,
 };
 
-#[derive(Args)]
-pub struct Run {
-    /// Local directory whose current contents should be verified.
-    #[arg(long, default_value = ".")]
-    workspace: PathBuf,
-
-    /// Linux, windows or darwin (macos).
-    #[arg(long, value_parser = os)]
-    os: Option<String>,
-
-    /// amd64 (x64, x86_64) or arm64 (aarch64).
-    #[arg(long, value_parser = architecture)]
-    arch: Option<String>,
-
-    /// Require a worker with this toolchain label. Repeat to require all labels.
-    #[arg(long = "toolchain", value_name = "LABEL")]
-    toolchains: Vec<String>,
-
-    /// Requested CPU cores.
-    #[arg(long, default_value_t = 1)]
-    cpu: u32,
-
-    /// Requested memory in MiB, e.g. 512, 512Mi or 4Gi.
-    #[arg(long = "memory", alias = "memory-mb", default_value = "512", value_parser = memory)]
-    memory_mb: u64,
-
-    /// Maximum running time in seconds, excluding queue time.
-    #[arg(long = "timeout", default_value_t = 600)]
-    timeout_secs: u64,
-
-    /// Relative path to return from the worker. Repeat for multiple outputs.
-    #[arg(long = "artifact")]
-    artifacts: Vec<String>,
-
-    /// Deduplicate a repeated submission of this exact request.
-    #[arg(long)]
-    key: Option<String>,
-
-    /// Return the job ID immediately.
-    #[arg(short, long)]
-    detach: bool,
-
-    /// Executable and arguments, passed separately without a local shell.
-    #[arg(last = true, required = true, num_args = 1..)]
-    argv: Vec<String>,
-}
-
-fn os(s: &str) -> Result<String, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "macos" | "darwin" => Ok("darwin".to_owned()),
-        "linux" => Ok("linux".to_owned()),
-        "windows" => Ok("windows".to_owned()),
-        _ => Err("expected linux, windows or darwin".into()),
+pub fn list(api: &Api, json: bool) -> Result<()> {
+    let jobs: Vec<Job> = api.get(&["jobs"])?;
+    if json {
+        return print_json(&jobs);
     }
-}
-
-fn architecture(s: &str) -> Result<String, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "aarch64" | "arm64" => Ok("arm64".to_owned()),
-        "x86_64" | "x64" | "amd64" => Ok("amd64".to_owned()),
-        _ => Err("expected amd64 or arm64".into()),
+    println!("ID\tSTATUS\tNODE\tEXIT\tSNAPSHOT");
+    for job in jobs {
+        println!(
+            "{}\t{:?}\t{}\t{}\t{}",
+            job.id,
+            job.status,
+            job.node.as_deref().unwrap_or("-"),
+            job.exit_code
+                .map_or_else(|| "-".to_string(), |v| v.to_string()),
+            job.snapshot_id
+        );
     }
-}
-
-fn memory(s: &str) -> Result<u64, String> {
-    let s = s.to_ascii_lowercase();
-    let (digits, multiplier) = match s.strip_suffix("gib").or_else(|| s.strip_suffix("gi")) {
-        Some(digits) => (digits, 1024),
-        None => (
-            s.strip_suffix("mib")
-                .or_else(|| s.strip_suffix("mi"))
-                .unwrap_or(&s),
-            1,
-        ),
-    };
-    digits
-        .parse::<u64>()
-        .ok()
-        .and_then(|v| v.checked_mul(multiplier))
-        .filter(|&v| v != 0)
-        .ok_or_else(|| "expected positive MiB or GiB (for example 512 or 4Gi)".to_owned())
-}
-
-pub fn run(api: &Api, args: Run, json: bool) -> Result<i32> {
-    ensure!(
-        args.cpu > 0 && (1..=86400).contains(&args.timeout_secs),
-        "cpu must be positive and timeout between 1 and 86400 seconds"
-    );
-    let snapshot = orch_workspace::capture(&args.workspace)
-        .map_err(anyhow::Error::msg)
-        .context("could not capture workspace")?;
-    let request = Submit {
-        snapshot,
-        argv: args.argv,
-        os: args.os,
-        arch: args.arch,
-        toolchains: args.toolchains,
-        cpu: args.cpu,
-        memory_mb: args.memory_mb,
-        timeout_secs: args.timeout_secs,
-        artifacts: args.artifacts,
-        key: args.key.unwrap_or_else(|| Uuid::new_v4().to_string()),
-    };
-    let job: Job = send(api.request(Method::POST, &["jobs"])?.json(&request))
-        .with_context(|| format!("submission failed (retry key {})", request.key))?;
-    ensure!(
-        job.snapshot_id == request.snapshot.id,
-        "server returned a different workspace snapshot"
-    );
-    if args.detach {
-        if json {
-            print_json(&job)?;
-        } else {
-            println!("{}", job.id);
-        }
-        return Ok(0);
-    }
-    eprintln!("job {} · snapshot {}", job.id, job.snapshot_id);
-    wait(api, job, Some(&args.workspace), json)
+    Ok(())
 }
 
 fn exit_code(status: Status, code: Option<i32>) -> i32 {
@@ -251,28 +151,6 @@ pub fn artifacts(api: &Api, id: &str, output: PathBuf, json: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
-
-    #[test]
-    fn repeated_toolchain_labels_are_distinct_from_argv() {
-        let cli = crate::Cli::try_parse_from([
-            "orch",
-            "run",
-            "--toolchain",
-            "rust",
-            "--toolchain",
-            "go",
-            "--",
-            "go",
-            "test",
-        ])
-        .unwrap();
-        let crate::Command::Run(args) = cli.command else {
-            panic!("expected run")
-        };
-        assert_eq!(args.toolchains, ["rust", "go"]);
-        assert_eq!(args.argv, ["go", "test"]);
-    }
 
     #[test]
     fn warn_only_for_stale_or_unverifiable_results() {
@@ -287,24 +165,6 @@ mod tests {
                 .unwrap()
                 .contains("cannot read")
         );
-    }
-
-    #[test]
-    fn normalize_target_before_scheduling() {
-        assert_eq!(os("macOS").unwrap(), "darwin");
-        assert_eq!(architecture("x86_64").unwrap(), "amd64");
-        assert_eq!(architecture("aarch64").unwrap(), "arm64");
-        assert!(architecture("i686").is_err());
-    }
-
-    #[test]
-    fn memory_is_mib() {
-        assert_eq!(memory("2GiB").unwrap(), 2048);
-        assert_eq!(memory("512").unwrap(), 512);
-        assert_eq!(memory("8Gi").unwrap(), 8192);
-        for invalid in ["", "0", "1.5Gi", "2KB", "18446744073709551615Gi"] {
-            assert!(memory(invalid).is_err());
-        }
     }
 
     #[test]

@@ -18,10 +18,15 @@ tasks:
   fmt:
     desc: Format all crates
     cmds: [cargo fmt --all]
+  lint:rust-size:
+    desc: Check the 300-line Rust source file limit
+    cmds:
+      - cargo test --locked -p orch-quality -- --nocapture
   lint:
-    desc: Check Rust formatting and run Clippy
+    desc: Check Rust formatting, source size and Clippy
     cmds:
       - cargo fmt --all -- --check
+      - task: lint:rust-size
       - cargo clippy --locked --workspace --all-targets
   validate:
     desc: Run local release checks

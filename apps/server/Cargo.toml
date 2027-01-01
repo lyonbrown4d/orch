@@ -36,5 +36,6 @@ sha2 = "0.10"
 sysinfo = {version="0.38",default-features=false,features=["system","disk"]}
 
 [dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
 tempfile="3"
 tower={version="0.5",features=["util"]}

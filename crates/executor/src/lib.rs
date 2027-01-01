@@ -3,10 +3,10 @@
 //! The worker must supply a private directory it owns. It is the only job-selected
 //! writable grant. Toolchain grants are supplied by the worker administrator.
 
-use mxc_sdk::v1::{
-    self, ContainerRequest, FilesystemPolicy, NetworkAction, NetworkEgressPolicy,
-    NetworkIngressPolicy, NetworkPolicy, WaitResult,
-};
+mod command;
+mod policy;
+
+use mxc_sdk::v1::{self, WaitResult};
 use std::{
     env,
     io::{self, Read},
@@ -50,183 +50,6 @@ fn directory(path: &Path) -> Result<PathBuf, String> {
         return Err("expected a dedicated directory below a filesystem root".into());
     }
     Ok(path)
-}
-
-// MXC's POSIX backends use sh -c. Quote even simple arguments so the first
-// argument cannot be interpreted as a shell keyword or assignment.
-#[cfg(any(not(windows), test))]
-fn posix_arg(arg: &str) -> String {
-    format!("'{}'", arg.replace('\'', "'\\''"))
-}
-
-// ProcessContainer starts a Windows command line directly. Escape according
-// to the CRT argv convention, including backslashes before the closing quote.
-#[cfg(any(windows, test))]
-fn windows_arg(arg: &str) -> String {
-    let mut out = String::from("\"");
-    let mut slashes = 0;
-    for ch in arg.chars() {
-        if ch == '\\' {
-            slashes += 1;
-            continue;
-        }
-        let count = if ch == '"' { slashes * 2 + 1 } else { slashes };
-        out.extend(std::iter::repeat_n('\\', count));
-        out.push(ch);
-        slashes = 0;
-    }
-    out.extend(std::iter::repeat_n('\\', slashes * 2));
-    out.push('"');
-    out
-}
-
-// CreateProcessW searches the parent's current directory and PATH before the
-// child environment becomes active. Resolve program names against the same
-// explicit roots as the child, without probing network or device paths.
-#[cfg(windows)]
-fn windows_program(name: &str, search: &[PathBuf], root: &Path) -> Result<String, String> {
-    use std::path::Component;
-    let program = Path::new(name);
-    if name.contains([':', '"'])
-        || program
-            .components()
-            .any(|c| !matches!(c, Component::CurDir | Component::Normal(_)))
-    {
-        return Err("Windows requires a tool name or workspace-relative executable".into());
-    }
-    let mut exe = program.to_path_buf();
-    if exe.extension().is_none() {
-        exe.set_extension("exe");
-    }
-    if !exe
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        return Err("Windows requires an .exe program".into());
-    }
-    let roots = if program.components().count() > 1 {
-        vec![root.to_owned()]
-    } else {
-        search.to_vec()
-    };
-    for dir in roots {
-        let path = dir.join(&exe);
-        if path.is_file() {
-            let resolved =
-                dunce::canonicalize(&path).map_err(|e| format!("resolve program: {e}"))?;
-            if resolved.starts_with(&dir) {
-                return utf8(&resolved);
-            }
-        }
-    }
-    Err("program not found in sandbox toolchain roots".into())
-}
-
-fn command_line(argv: &[String], _search: &[PathBuf], _root: &Path) -> Result<String, String> {
-    if argv.first().is_none_or(|arg| arg.trim().is_empty())
-        || argv.iter().any(|arg| arg.contains('\0'))
-    {
-        return Err("expected non-empty program and NUL-free arguments".into());
-    }
-    #[cfg(windows)]
-    {
-        let mut args = vec![windows_arg(&windows_program(&argv[0], _search, _root)?)];
-        args.extend(argv[1..].iter().map(|arg| windows_arg(arg)));
-        Ok(args.join(" "))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(argv
-            .iter()
-            .map(|arg| posix_arg(arg))
-            .collect::<Vec<_>>()
-            .join(" "))
-    }
-}
-
-fn request(
-    root: &Path,
-    home: &Path,
-    argv: &[String],
-    timeout: Duration,
-    toolchains: Option<&std::ffi::OsStr>,
-) -> Result<ContainerRequest, String> {
-    let millis = u32::try_from(timeout.as_millis())
-        .ok()
-        .filter(|v| *v > 0 && *v < u32::MAX)
-        .ok_or("timeout outside MXC limits")?;
-    let mut search = Vec::<PathBuf>::new();
-    let mut readonly_paths = Vec::new();
-    // Never grant the worker's entire PATH, home directory or caches.
-    if let Some(roots) = toolchains {
-        for configured in env::split_paths(roots) {
-            if !configured.is_absolute() {
-                return Err("ORCH_TOOLCHAIN_ROOTS entries must be absolute".into());
-            }
-            let tool = directory(&configured)?;
-            if [root, home]
-                .iter()
-                .any(|p| p.starts_with(&tool) || tool.starts_with(p))
-            {
-                return Err("toolchain overlaps writable job directory".into());
-            }
-            readonly_paths.push(utf8(&tool)?);
-            search.push(tool.join("bin"));
-            search.push(tool);
-        }
-    }
-    let working_directory = utf8(root)?;
-    let home = utf8(home)?;
-    let mut environment = ["HOME", "TMPDIR", "TEMP", "TMP"]
-        .map(|k| (k.to_string(), home.clone()))
-        .to_vec();
-    #[cfg(windows)]
-    {
-        let windows = env::var("SystemRoot").map_err(|_| "missing SystemRoot")?;
-        // SystemRoot can be spelled C:\WINDOWS while the final path from
-        // GetFinalPathNameByHandleW uses C:\Windows. Compare canonical paths.
-        let system = directory(&Path::new(&windows).join("System32"))?;
-        environment.push(("SystemRoot".into(), windows.clone()));
-        environment.push(("WINDIR".into(), windows));
-        environment.push(("ComSpec".into(), utf8(&system.join("cmd.exe"))?));
-        environment.push(("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD".into()));
-        for key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
-            environment.push((key.into(), home.clone()));
-        }
-        search.push(system);
-    }
-    #[cfg(unix)]
-    search.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-    let command = command_line(argv, &search, root)?;
-    let path = env::join_paths(search).map_err(|e| format!("assemble toolchain path: {e}"))?;
-    environment.push((
-        "PATH".into(),
-        path.into_string().map_err(|_| "non-Unicode PATH")?,
-    ));
-    Ok(ContainerRequest {
-        working_directory: Some(working_directory.clone()),
-        environment: Some(environment),
-        inherit_default_environment: Some(false),
-        timeout_ms: Some(millis),
-        filesystem: Some(FilesystemPolicy {
-            readwrite_paths: vec![working_directory, home],
-            readonly_paths,
-            ..Default::default()
-        }),
-        network: Some(NetworkPolicy {
-            egress: Some(NetworkEgressPolicy {
-                default: Some(NetworkAction::Deny),
-                allow: None,
-                deny: None,
-            }),
-            ingress: Some(NetworkIngressPolicy {
-                default: Some(NetworkAction::Deny),
-                host_loopback: Some(NetworkAction::Deny),
-            }),
-            runtime_config: None,
-        }),
-        ..ContainerRequest::new(command)
-    })
 }
 
 const LINE_BYTES: usize = 4096;
@@ -317,7 +140,7 @@ pub fn execute(
         .prefix("orch-home-")
         .tempdir()
         .map_err(|e| format!("create isolated home: {e}"))?;
-    let req = request(
+    let req = policy::request(
         &root,
         &directory(home.path())?,
         argv,
@@ -385,54 +208,6 @@ pub fn execute(
 mod tests {
     use super::*;
     use std::cell::RefCell;
-
-    #[test]
-    fn request_is_offline_and_separates_home_and_toolchain() {
-        let base = tempfile::tempdir().unwrap();
-        let base = directory(base.path()).unwrap();
-        let [root, home, tool] = ["work", "scratch", "tools"].map(|name| {
-            let path = base.join(name);
-            std::fs::create_dir(&path).unwrap();
-            path
-        });
-        std::fs::write(tool.join("build.exe"), b"fixture only").unwrap();
-        let args = ["build.exe".to_owned()];
-        let make = |tools: &Path| {
-            request(
-                &root,
-                &home,
-                &args,
-                Duration::from_secs(5),
-                Some(tools.as_os_str()),
-            )
-        };
-        assert!(make(&base).is_err());
-        let req = make(&tool).unwrap();
-        assert_eq!(req.inherit_default_environment, Some(false));
-        assert_eq!(req.timeout_ms, Some(5_000));
-        let fs = req.filesystem.unwrap();
-        assert_eq!(
-            fs.readwrite_paths,
-            [utf8(&root).unwrap(), utf8(&home).unwrap()]
-        );
-        assert_eq!(fs.readonly_paths, [utf8(&tool).unwrap()]);
-        let network = req.network.unwrap();
-        assert_eq!(network.egress.unwrap().default, Some(NetworkAction::Deny));
-        let ingress = network.ingress.unwrap();
-        assert_eq!(ingress.default, Some(NetworkAction::Deny));
-        assert_eq!(ingress.host_loopback, Some(NetworkAction::Deny));
-    }
-
-    #[test]
-    fn arguments_are_literal_and_preserve_empty_values() {
-        assert_eq!(posix_arg("$(pwd); a'b"), "'$(pwd); a'\\''b'");
-        assert_eq!(posix_arg(""), "''");
-        assert_eq!(windows_arg(""), "\"\"");
-        assert_eq!(windows_arg("a\"b"), "\"a\\\"b\"");
-        assert_eq!(windows_arg("a b\\"), "\"a b\\\\\"");
-        assert!(command_line(&[], &[], Path::new(".")).is_err());
-        assert!(command_line(&["test".into(), "n\0ul".into()], &[], Path::new(".")).is_err());
-    }
 
     #[test]
     fn cancel_before_launch_needs_no_runtime() {

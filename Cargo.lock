@@ -2192,6 +2192,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orch-quality"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "orch-server"
 version = "0.1.0"
 dependencies = [
@@ -2216,6 +2225,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "subtle",
+ "syn 2.0.119",
  "sysinfo",
  "tempfile",
  "tokio",
@@ -3993,6 +4003,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "walkdir"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
+dependencies = [
+ "same-file",
+ "winapi-util",
 ]
 
 [[package]]

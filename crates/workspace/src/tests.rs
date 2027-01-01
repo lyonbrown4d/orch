@@ -1,4 +1,6 @@
-use super::*;
+use super::{Entry, Snapshot, artifacts, capture, digest, materialize, validate};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{fs, process::Command};
 use tempfile::tempdir;
 
 fn constructed(paths: &[&str]) -> Snapshot {

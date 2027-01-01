@@ -1,5 +1,10 @@
-use super::*;
+use crate::{Outcome, Spec, err};
 use std::ffi::{OsStr, OsString};
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 use windows_service::{
     Error,
     service::{

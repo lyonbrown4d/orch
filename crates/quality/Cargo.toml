@@ -1,0 +1,10 @@
+[package]
+name = "orch-quality"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+anyhow = "1"
+tempfile = "3"
+walkdir = "2.5"

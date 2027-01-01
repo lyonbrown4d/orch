@@ -1,5 +1,9 @@
-use super::*;
+use crate::{Driver, Outcome, Spec, command::wait_until, container, err, name, native, policy};
 use std::net::{SocketAddr, TcpStream};
+use std::{
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 pub(super) fn validate(s: &Spec) -> Outcome<()> {
     let path = &s.health_path;
@@ -110,7 +114,8 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Driver, Duration, Spec};
+    use std::thread;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,

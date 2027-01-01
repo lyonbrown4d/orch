@@ -1,6 +1,8 @@
 use super::schema;
 use serde_json::{Value, json};
 
+mod transfer;
+
 pub(super) fn register(types: &mut Value) {
     let text = schema("string");
     let number = schema("integer");
@@ -62,8 +64,11 @@ pub(super) fn register(types: &mut Value) {
         "concurrency":{"type":["integer","null"],"minimum":1,"default":1,
             "description":"Maximum simultaneous jobs, including unknown attempts that still hold a reservation."}
     }}]});
-    types["Lease"] =
-        json!({"type":"object","properties":{"id":text,"attempt":text,"submit":schema("Submit")}});
+    transfer::register(types);
+    for (name, submit) in [("Lease", "Submit"), ("DeltaLease", "DeltaSubmit")] {
+        types[name] = json!({"type":"object","required":["id","attempt","submit"],
+            "properties":{"id":text,"attempt":text,"submit":schema(submit)}});
+    }
     types["Heartbeat"] = json!({"type":"object","required":["id","attempt","offset","logs"],
         "properties":{"id":text,"attempt":text,"offset":number,"logs":strings}});
     types["Finish"] = json!({"type":"object","required":["id","attempt","timed_out"],

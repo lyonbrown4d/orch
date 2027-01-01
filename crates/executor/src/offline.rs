@@ -11,6 +11,8 @@ use std::{
 };
 use walkdir::WalkDir;
 
+mod reuse;
+
 const MAX_ENTRIES: usize = 100_000;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_LOCK: u64 = 24 * 1024 * 1024;
@@ -63,6 +65,7 @@ pub(super) fn environment(home: &Path) -> Result<Vec<(String, String)>, String> 
 struct Budget {
     entries: usize,
     bytes: u64,
+    stats: reuse::Stats,
 }
 
 fn check_path(path: &Path) -> io::Result<fs::Metadata> {
@@ -149,26 +152,11 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut Budget, cancel: &AtomicBool) -
             return Err(io::Error::other("private file in offline cache"));
         }
         let file = source.open(relative)?.into_std();
-        #[cfg(windows)]
-        let links = winapi_util::file::information(&file)?.number_of_links();
-        #[cfg(unix)]
-        let links = std::os::unix::fs::MetadataExt::nlink(&file.metadata()?);
-        #[cfg(not(any(windows, unix)))]
-        let links = 0;
-        if links != 1 || !file.metadata()?.is_file() {
-            return Err(io::Error::other(
-                "expected regular dependency file with one link",
-            ));
-        }
         budget.bytes = budget
             .bytes
             .checked_sub(metadata.len())
             .ok_or_else(|| io::Error::other("offline dependencies exceed 1 GiB"))?;
-        let mut out = fs::File::create_new(dest)?;
-        let copied = io::copy(&mut file.take(metadata.len() + 1), &mut out)?;
-        if copied != metadata.len() {
-            return Err(io::Error::other("offline dependency changed"));
-        }
+        reuse::materialize(file, entry.path(), &metadata, &dest, &mut budget.stats)?;
     }
     Ok(())
 }
@@ -177,6 +165,7 @@ fn populate(seed: &Path, root: &Path, home: &Path, cancel: &AtomicBool) -> io::R
     let mut budget = Budget {
         entries: MAX_ENTRIES,
         bytes: MAX_BYTES,
+        stats: reuse::Stats::default(),
     };
     for (tool, lock, target, folders) in [
         (
@@ -194,15 +183,19 @@ fn populate(seed: &Path, root: &Path, home: &Path, cancel: &AtomicBool) -> io::R
         for folder in folders {
             let relative = Path::new(tool).join(&key).join(folder);
             if let Some(source) = subtree(seed, &relative)? {
+                budget.stats.seed_dirs_found += 1;
                 copy_tree(
                     &source,
                     &home.join(target).join(folder),
                     &mut budget,
                     cancel,
                 )?;
+            } else {
+                budget.stats.seed_dirs_missing += 1;
             }
         }
     }
+    budget.stats.record(MAX_BYTES - budget.bytes);
     Ok(())
 }
 

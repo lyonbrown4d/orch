@@ -3,6 +3,8 @@
 
 mod capture;
 mod paths;
+mod transfer;
+pub use transfer::{Transfer, TransferError, valid_blob_id};
 
 pub use capture::{artifacts, capture};
 use paths::{open_root, path_ok};

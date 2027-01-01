@@ -25,3 +25,5 @@ orch jobs --json
 核对每条记录的 `node` 和 `snapshot_id`。用 `orch logs JOB_ID` 检查输出，`orch wait JOB_ID` 取得进程退出码。日常使用可省略第二个标签，让任一匹配的空闲节点领取任务。
 
 若一直排队，依次核对 Worker 最近是否在线、沙箱能力、平台及标签是否匹配、每个节点的可用预算是否足够。一次命令只能在一台机器上执行。希望多机并行时，应提交多个独立的测试套件。
+
+在已有的独立测试集群上运行[多 Agent 验证基线](benchmarks.md)时，每台 Worker 还需一个与自身节点 ID 同名的唯一标签。例如在上面的两台机器上分别追加 `--toolchain build-a` 和 `--toolchain build-b`。如果要在新建的隔离机器上自动启动控制面并检查主机身份，可使用[独立机器验收](remote-validation.md)。

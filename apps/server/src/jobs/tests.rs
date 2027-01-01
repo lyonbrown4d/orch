@@ -11,7 +11,7 @@ use orch_model::{Finish, Heartbeat, Lease, Node, Poll, Status, Submit};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-fn worker() -> Poll {
+pub(super) fn worker() -> Poll {
     Poll {
         session: Uuid::nil().to_string(),
         concurrency: Some(2),
@@ -28,7 +28,7 @@ fn worker() -> Poll {
     }
 }
 
-async fn setup() -> (TempDir, Kv, Submit) {
+pub(super) async fn setup() -> (TempDir, Kv, Submit) {
     let temp = tempfile::tempdir().unwrap();
     let kv = Kv::open(orch_consensus::Config::single(temp.path().join("raft")))
         .await

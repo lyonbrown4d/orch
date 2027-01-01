@@ -42,7 +42,13 @@ fn parameters(method: &str, path: &str) -> Vec<Value> {
             "schema":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","maxLength":46}
         }));
     }
-    if path == "/jobs" && method == "get" {
+    if matches!(path, "/worker/poll" | "/worker/poll-delta") {
+        params.push(json!({
+            "name":"wait_ms","in":"query",
+            "description":"Maximum time to wait for work in milliseconds. Zero returns immediately. If no matching task is available, the response is null.",
+            "schema":{"type":"integer","minimum":0,"maximum":10000,"default":0}
+        }));
+    } else if path == "/jobs" && method == "get" {
         params.push(json!({
             "name":"after","in":"query","schema":{"type":"string","pattern":"^[a-f0-9]{48}$"},
             "description":"Use the last job ID from the previous page to continue in reverse creation order."
@@ -78,6 +84,20 @@ fn spec() -> Value {
         if !input.is_empty() {
             let required = !matches!(input, "Operation" | "WorkloadOperation");
             op["requestBody"] = json!({"required":required,"content":{"application/json":{"schema":schema(input)}}});
+        }
+        if matches!(path, "/worker/poll" | "/worker/poll-delta") {
+            op["responses"]["400"] = json!({
+                "description":"Invalid worker request or wait_ms outside 0 through 10000."
+            });
+        }
+        if path == "/jobs/delta" {
+            op["responses"]["412"] = json!({
+                "description":"A referenced blob was evicted. Retry with the same idempotency key and include all referenced blobs.",
+                "content":{"application/json":{
+                    "schema":{"type":"object","required":["error"],"properties":{"error":schema("string")}},
+                    "example":{"error":"snapshot blob evicted"}
+                }}
+            });
         }
     }
     for path in ["/api/ready", "/api/v1/ready"] {

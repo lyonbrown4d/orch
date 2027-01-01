@@ -17,6 +17,22 @@ pub(super) const COMPUTE: &[Operation] = &[
         "Submit",
         "Job",
     ),
+    (
+        "post",
+        "/jobs/missing",
+        "Compute",
+        "Check which workspace blobs need uploading",
+        "BlobQuery",
+        "MissingBlobs",
+    ),
+    (
+        "post",
+        "/jobs/delta",
+        "Compute",
+        "Submit a manifest with only the missing blobs",
+        "DeltaSubmit",
+        "Job",
+    ),
     ("get", "/jobs/{id}", "Compute", "Read a job", "", "Job"),
     (
         "get",
@@ -65,6 +81,14 @@ pub(super) const COMPUTE: &[Operation] = &[
         "Register capacity and poll for work",
         "Poll",
         "LeaseOrNull",
+    ),
+    (
+        "post",
+        "/worker/poll-delta",
+        "Worker",
+        "Poll for work and omit blobs already cached by this worker",
+        "DeltaPoll",
+        "DeltaLeaseOrNull",
     ),
     (
         "post",

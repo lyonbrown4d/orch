@@ -71,6 +71,37 @@ orch cancel OTHER_JOB_ID
   without a nonzero workload exit code returns 1. Inspect the status field to
   distinguish a workload returning one of these numbers from a control error.
 
+### Incremental uploads
+
+By default `orch run` asks the controller which file contents it already has
+using `POST /api/v1/jobs/missing`. It sends the full file manifest and only
+missing content to `POST /api/v1/jobs/delta`. Files with identical bytes share
+a single upload. If the controller evicts a blob between requests and returns
+HTTP 412, the CLI retries the delta once with every blob and the same
+idempotency key. Both attempts use the original snapshot. The CLI checks the
+returned snapshot ID before reporting success.
+
+Use `--no-cache` for a single, full upload to `POST /api/v1/jobs`. This can
+help when comparing transfer sizes or submitting to an older controller.
+This flag affects the CLI upload only. A worker still reuses verified blobs
+and provisions private dependency copies for each attempt.
+
+```sh
+orch run --detach --json -- cargo test --offline
+orch run --detach --json --no-cache -- cargo test --offline
+```
+
+Detached JSON includes these client-side measurements for the submission.
+
+| Field | Meaning |
+| --- | --- |
+| `snapshot_cache_hits` | Unique file digests available at lookup time. Zero with `--no-cache`. |
+| `snapshot_cache_misses` | Unique digests missing at lookup time. All unique digests with `--no-cache`. |
+| `uploaded_bytes` | Raw file bytes sent across attempts, before Base64 encoding. Full uploads include repeated files. |
+| `submit_body_bytes` | Combined JSON request body sizes, including the lookup and any retry. Excludes HTTP headers and responses. |
+
+### Worker lifecycle
+
 The first worker heartbeat authorizes a reserved job to run. A disconnected
 running job becomes `unknown` and retains its allocation until the original
 attempt reports back. If the Worker has been permanently lost, first verify

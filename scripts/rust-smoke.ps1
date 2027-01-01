@@ -489,7 +489,13 @@ try {
     $bootstrap = Invoke-WebRequest "$endpoint/api/v1/orch-vpn/bootstrap" -Headers $client -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
     $maintenance = Invoke-WebRequest "$endpoint/api/v1/maintenance/jobs/sample/confirm-stopped" -Method Post -Headers $client -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
     Assert-OrchCondition ($bootstrap.StatusCode -eq 401 -and $maintenance.StatusCode -eq 401) 'Client allowed administrative actions'
-    Write-Host 'PASS readiness and role checks'
+    $workerHeader = @{Authorization="Bearer $($tokens.ORCH_WORKER_TOKEN)"}
+    foreach ($route in 'jobs/missing', 'jobs/delta', 'worker/poll-delta') {
+        $wrongRole = if ($route.StartsWith('worker/')) { $client } else { $workerHeader }
+        $attempt = Invoke-WebRequest "$endpoint/api/v1/$route" -Method Post -Body '{}' -ContentType 'application/json' -Headers $wrongRole -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
+        Assert-OrchCondition ($attempt.StatusCode -eq 401) "Unexpected credential accepted by $route"
+    }
+    Write-Host 'PASS readiness, role checks and incremental endpoint permissions'
     $jobId = Test-OrchJobs
     if (-not $ComputeOnly) { Test-OrchService $dnsPort $ingressPort }
     Stop-OrchNode $single

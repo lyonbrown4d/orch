@@ -11,6 +11,7 @@ pub(super) fn schema(name: &str) -> Value {
     match name {
         "string" | "integer" | "boolean" | "object" => json!({"type":name}),
         "LeaseOrNull" => json!({"anyOf":[schema("Lease"), {"type":"null"}]}),
+        "DeltaLeaseOrNull" => json!({"anyOf":[schema("DeltaLease"), {"type":"null"}]}),
         _ => json!({"$ref":format!("#/components/schemas/{name}")}),
     }
 }

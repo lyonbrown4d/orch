@@ -1,22 +1,48 @@
 //! Worker leases and replay-safe logs. The first successful renewal is the
 //! execution barrier. Late reports may finish an Unknown task, never restart it.
 use super::{
-    inputs, nodes,
+    inputs,
     queue::now,
     store::{Transaction, update},
+    wakeup::{Wait, Wakeup},
 };
 use crate::api::{Error, Result};
-use axum::{Json, extract::State};
+use axum::{
+    Extension, Json,
+    extract::{Query, State},
+};
 use orch_consensus::Kv;
 use orch_model::{Ack, Finish, Heartbeat, Lease, Poll, Status};
 use serde::{Deserialize, Serialize};
 
 const MAX_LOG: usize = 2 * 1024 * 1024;
 
-pub(super) async fn poll(
+#[cfg(test)]
+pub(super) async fn poll(state: State<Kv>, request: Json<Poll>) -> Result<Json<Option<Lease>>> {
+    poll_http(
+        state,
+        Extension(Wakeup::default()),
+        Query(Wait::default()),
+        request,
+    )
+    .await
+}
+
+pub(super) async fn poll_http(
     State(kv): State<Kv>,
+    Extension(wake): Extension<Wakeup>,
+    Query(wait): Query<Wait>,
     Json(request): Json<Poll>,
 ) -> Result<Json<Option<Lease>>> {
+    acquire(kv, wake, wait, request).await.map(Json)
+}
+
+pub(super) async fn acquire(
+    kv: Kv,
+    wake: Wakeup,
+    wait: Wait,
+    request: Poll,
+) -> Result<Option<Lease>> {
     let node = &request.node;
     if node.id.trim().is_empty()
         || node.id.len() > 128
@@ -28,15 +54,15 @@ pub(super) async fn poll(
     {
         return Err(Error::bad("invalid worker session or capacity"));
     }
-    let Some((id, attempt, digest)) = nodes::claim(&kv, &request).await? else {
-        return Ok(Json(None));
+    let Some((id, attempt, digest)) = wake.claim(&kv, &request, wait).await? else {
+        return Ok(None);
     };
     let submit = inputs::load(&kv, &digest).await?;
-    Ok(Json(Some(Lease {
+    Ok(Some(Lease {
         id,
         attempt,
         submit,
-    })))
+    }))
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -105,6 +131,16 @@ pub(super) async fn heartbeat(State(kv): State<Kv>, Json(h): Json<Heartbeat>) ->
         }))
     })
     .await
+}
+
+pub(super) async fn finish_http(
+    state: State<Kv>,
+    Extension(wake): Extension<Wakeup>,
+    request: Json<Finish>,
+) -> Result<Json<Ack>> {
+    let ack = finish(state, request).await?;
+    wake.notify();
+    Ok(ack)
 }
 
 pub(super) async fn finish(State(kv): State<Kv>, Json(f): Json<Finish>) -> Result<Json<Ack>> {

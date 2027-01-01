@@ -1,15 +1,13 @@
+mod transfer;
+
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use orch_model::{Job, Submit};
-use reqwest::Method;
+use orch_model::Submit;
 use uuid::Uuid;
 
-use crate::{
-    api::{Api, send},
-    print_json,
-};
+use crate::{api::Api, print_json};
 
 #[derive(Args)]
 pub struct Run {
@@ -48,6 +46,10 @@ pub struct Run {
     /// Deduplicate a repeated submission of this exact request.
     #[arg(long)]
     key: Option<String>,
+
+    /// Upload the entire snapshot without checking the controller blob cache.
+    #[arg(long)]
+    no_cache: bool,
 
     /// Return the job ID immediately.
     #[arg(short, long)]
@@ -114,28 +116,21 @@ pub fn run(api: &Api, args: Run, json: bool) -> Result<i32> {
         artifacts: args.artifacts,
         key: args.key.unwrap_or_else(|| Uuid::new_v4().to_string()),
     };
-    let body = serde_json::to_vec(&request)?;
-    let submit_body_bytes = body.len();
-    let job: Job = send(
-        api.request(Method::POST, &["jobs"])?
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body),
-    )
-    .with_context(|| format!("submission failed (retry key {})", request.key))?;
+    let receipt = transfer::submit(api, &request, args.no_cache)
+        .with_context(|| format!("submission failed (retry key {})", request.key))?;
     ensure!(
-        job.snapshot_id == request.snapshot.id,
+        receipt.job.snapshot_id == request.snapshot.id,
         "server returned a different workspace snapshot"
     );
     if args.detach {
         if json {
-            let mut result = serde_json::to_value(&job)?;
-            result["submit_body_bytes"] = submit_body_bytes.into();
-            print_json(&result)?;
+            print_json(&receipt)?;
         } else {
-            println!("{}", job.id);
+            println!("{}", receipt.job.id);
         }
         return Ok(0);
     }
+    let job = receipt.job;
     eprintln!("job {} · snapshot {}", job.id, job.snapshot_id);
     super::wait(api, job, Some(&args.workspace), json)
 }
@@ -144,6 +139,19 @@ pub fn run(api: &Api, args: Run, json: bool) -> Result<i32> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn cache_is_default_and_remote_flags_are_preserved() {
+        for (switch, disabled) in [("", false), ("--no-cache", true)] {
+            let input = format!("orch run {switch} -- cargo --no-cache");
+            let cli = crate::commands::Cli::try_parse_from(input.split_whitespace()).unwrap();
+            let crate::commands::Command::Run(args) = cli.command else {
+                panic!("expected run")
+            };
+            assert_eq!(args.no_cache, disabled);
+            assert_eq!(args.argv, ["cargo", "--no-cache"]);
+        }
+    }
 
     #[test]
     fn repeated_toolchain_labels_are_distinct_from_argv() {

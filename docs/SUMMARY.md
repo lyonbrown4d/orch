@@ -23,6 +23,7 @@
 - [工具链与离线依赖](toolchains.md)
 - [多节点验证](distributed.md)
 - [多 Agent 验证基线](benchmarks.md)
+- [独立机器验收](remote-validation.md)
 
 # 集群运维
 

@@ -1,16 +1,20 @@
 //! Compute jobs use the same durable CAS as service assignments. No command is
 //! started until its lease is committed. Lost leases require explicit recovery.
 
+mod delta;
 mod inputs;
 mod nodes;
 mod queue;
 mod retention;
 mod store;
+mod wakeup;
 mod worker;
 
 pub use retention::reap;
 use store::{RECORDS, read, record, update};
-use worker::{finish, heartbeat, poll};
+use worker::heartbeat;
+#[cfg(test)]
+use worker::{finish, poll};
 
 use crate::api::{Error, Result};
 use axum::{
@@ -25,7 +29,9 @@ use sha2::{Digest, Sha256};
 
 pub fn router(kv: Kv) -> Router {
     Router::new()
-        .route("/api/v1/jobs", get(list).post(submit))
+        .route("/api/v1/jobs", get(list).post(submit_http))
+        .route("/api/v1/jobs/missing", post(delta::missing))
+        .route("/api/v1/jobs/delta", post(delta::submit))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/logs", get(logs))
         .route("/api/v1/jobs/{id}/cancel", post(cancel))
@@ -35,13 +41,31 @@ pub fn router(kv: Kv) -> Router {
             post(confirm_stopped),
         )
         .route("/api/v1/nodes", get(nodes))
-        .route("/api/v1/worker/poll", post(poll))
+        .route("/api/v1/worker/poll", post(worker::poll_http))
+        .route("/api/v1/worker/poll-delta", post(delta::poll))
         .route("/api/v1/worker/heartbeat", post(heartbeat))
-        .route("/api/v1/worker/finish", post(finish))
+        .route("/api/v1/worker/finish", post(worker::finish_http))
+        .layer(axum::Extension(wakeup::Wakeup::default()))
+        .layer(axum::Extension(delta::cache()))
         .with_state(kv)
 }
 
+async fn submit_http(
+    state: State<Kv>,
+    axum::Extension(wake): axum::Extension<wakeup::Wakeup>,
+    req: Json<Submit>,
+) -> Result<Json<Job>> {
+    let job = submit(state, req).await?;
+    wake.notify();
+    Ok(job)
+}
+
 async fn submit(State(kv): State<Kv>, Json(req): Json<Submit>) -> Result<Json<Job>> {
+    orch_workspace::validate(&req.snapshot).map_err(Error::bad)?;
+    enqueue(&kv, &req).await
+}
+
+async fn enqueue(kv: &Kv, req: &Submit) -> Result<Json<Job>> {
     if req.toolchains.len() > 64
         || req
             .toolchains
@@ -84,9 +108,10 @@ async fn submit(State(kv): State<Kv>, Json(req): Json<Submit>) -> Result<Json<Jo
             "invalid command, key, limits or relative artifact paths",
         ));
     }
-    orch_workspace::validate(&req.snapshot).map_err(Error::bad)?;
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&req)?));
-    store::enqueue(&kv, &req, digest).await.map(Json)
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, req)?;
+    let digest = format!("{:x}", hash.finalize());
+    store::enqueue(kv, req, digest).await.map(Json)
 }
 
 #[derive(Deserialize, Default)]

@@ -34,6 +34,16 @@ fn base_address(server: &str) -> Result<String, String> {
     ))
 }
 
+fn request_timeout(op: &str) -> Duration {
+    // Reserve the same transfer allowance even when the controller waits
+    // for a job for the maximum supported 10 seconds.
+    Duration::from_secs(match op.split('?').next() {
+        Some("heartbeat") => 4,
+        Some("poll" | "poll-delta") => 25,
+        _ => 15,
+    })
+}
+
 impl Control {
     pub fn new(config: &Config) -> Result<Self, String> {
         if config.token.trim().is_empty() {
@@ -90,7 +100,7 @@ impl Control {
             .http
             .post(format!("{}/{op}", self.base))
             .bearer_auth(&self.token)
-            .timeout(Duration::from_secs(if op == "heartbeat" { 4 } else { 15 }))
+            .timeout(request_timeout(op))
             .json(body)
             .send()
             .await
@@ -119,6 +129,15 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_polls_allow_time_for_transfer_without_relaxing_heartbeats() {
+        for op in ["poll?wait_ms=8000", "poll-delta?wait_ms=10000"] {
+            assert_eq!(request_timeout(op), Duration::from_secs(25));
+        }
+        assert_eq!(request_timeout("heartbeat"), Duration::from_secs(4));
+        assert_eq!(request_timeout("finish"), Duration::from_secs(15));
+    }
 
     #[test]
     fn rejects_cleartext_remote_and_embedded_secrets() {

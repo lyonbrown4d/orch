@@ -1,0 +1,59 @@
+name: Private multi-host Compute validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Authorize two or four disposable private SSH workers and loopback-only reverse forwards"
+        type: boolean
+        required: true
+        default: false
+      suite:
+        description: "Preinstalled toolchains on the private fleet"
+        type: choice
+        options: [node, all]
+        default: node
+
+permissions:
+  contents: read
+
+# Do not share this runner group or private inventory with pull request jobs.
+# Restrict the environment and runner group to this workflow on the default branch.
+concurrency:
+  group: orch-private-compute-validation
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    if: inputs.confirm && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: orch-network-validation
+    runs-on: [self-hosted, linux, x64, orch-ephemeral-validation]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the reviewed revision from the prepared offline cache
+        run: cargo build --locked --offline --release --target-dir target --bin orch --bin orch-server
+      - name: Start disposable HTTPS controller, SSH tunnels and MXC workers
+        shell: bash
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          case "$SUITE" in
+            node) languages=(node) ;;
+            all) languages=(rust go node) ;;
+            *) exit 2 ;;
+          esac
+          python3 -B scripts/remote-validation.py --confirm-remote \
+            --inventory /run/orch-validation --bin-dir target/release \
+            --languages "${languages[@]}" --rounds 2 \
+            --output "$RUNNER_TEMP/orch-network-summary.json"
+      - name: Upload only aggregate validation metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: orch-network-summary
+          path: ${{ runner.temp }}/orch-network-summary.json
+          if-no-files-found: error
+          retention-days: 7

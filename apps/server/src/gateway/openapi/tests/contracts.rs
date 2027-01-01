@@ -1,4 +1,6 @@
 //! Exercise the public request/response shapes used by Swagger clients.
+mod transfer;
+
 use super::{models, schema, spec};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

@@ -8,6 +8,7 @@ mod execution;
 mod lease;
 mod logs;
 mod recovery;
+mod transfer;
 
 use client::Control;
 use execution::failed;
@@ -26,6 +27,7 @@ use std::{
 };
 use tokio::{task::JoinSet, time::Instant};
 
+const WAIT_MS: u64 = 8000;
 const HEARTBEAT: Duration = Duration::from_secs(3);
 
 pub struct Config {
@@ -105,57 +107,80 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
     let (mut cpu, mut memory) = (config.cpu, config.memory_mb);
     let stopping = Arc::new(AtomicBool::new(false));
     let mut next = Instant::now();
+    let mut cache = transfer::Cache::default();
     tokio::pin!(shutdown);
-    loop {
-        let room = tasks.len() < config.concurrency && cpu > 0 && memory > 0;
-        tokio::select! {
-            biased;
-            _ = &mut shutdown => break,
-            Some(outcome) = reporter.join_next() => {
-                return Err(format!("worker result delivery stopped: {outcome:?}"));
-            }
-            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                let (cores, mb, outcome) = result.map_err(|e| format!("worker aborted: {e}"))?;
-                cpu += cores;
-                memory += mb;
-                if let Err(e) = outcome { eprintln!("{e}"); }
-            }
-            _ = tokio::time::sleep_until(next), if room => {
-                // Do not cancel an in-flight acquisition when an older job finishes.
-                let reply: Result<Option<Lease>, _> = tokio::select! {
-                    _ = &mut shutdown => break,
-                    reply = control.post("poll", &poll) => reply,
-                };
-                match reply {
-                    Ok(Some(lease)) => {
-                        let request = &lease.submit;
-                        let (cores, mb) = (request.cpu, request.memory_mb);
-                        if !node.sandbox || cores == 0 || cores > cpu || mb == 0 || mb > memory
-                            || request.os.as_ref().is_some_and(|os| os != &node.os)
-                            || request.arch.as_ref().is_some_and(|arch| arch != &node.arch)
-                            || !request.toolchains.iter().all(|label|node.toolchains.contains(label)) {
-                            let rejected = failed(lease.id, lease.attempt, "worker cannot admit this request".into());
-                            // A duplicate lease may already be running on this host.
-                            if execution::claim(&root, &rejected.id, &rejected.attempt).is_ok() {
-                                outbox.complete(rejected, logs::Logs::default()).await?;
-                            }
-                            continue;
-                        }
-                        cpu -= cores;
-                        memory -= mb;
-                        let (client, path, stop) = (control.clone(), root.clone(), stopping.clone());
-                        let reports = outbox.clone();
-                        tasks.spawn(async move {
-                            (cores, mb, handle(client, &path, lease, stop, reports).await)
-                        });
-                        next = Instant::now();
+    'worker: loop {
+        // Keep one acquisition alive across task completions. Dropping a
+        // server-side CAS in flight would strand the resulting reservation.
+        let (started, reply) = {
+            let acquire = async {
+                tokio::time::sleep_until(next).await;
+                let started = Instant::now();
+                let reply: Result<Option<Lease>, String> =
+                    cache.poll(&control, &poll, WAIT_MS).await;
+                (started, reply)
+            };
+            tokio::pin!(acquire);
+            loop {
+                let room = tasks.len() < config.concurrency && cpu > 0 && memory > 0;
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown => break 'worker,
+                    Some(outcome) = reporter.join_next() => {
+                        return Err(format!("worker result delivery stopped: {outcome:?}"));
                     }
-                    Ok(None) => next = Instant::now() + Duration::from_secs(1),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        next = Instant::now() + HEARTBEAT;
+                    Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                        let (cores, mb, outcome) = result.map_err(|e| format!("worker aborted: {e}"))?;
+                        cpu += cores;
+                        memory += mb;
+                        if let Err(e) = outcome { eprintln!("{e}"); }
                     }
+                    reply = &mut acquire, if room => break reply,
                 }
+            }
+        };
+        match reply {
+            Ok(Some(lease)) => {
+                let request = &lease.submit;
+                let (cores, mb) = (request.cpu, request.memory_mb);
+                if !node.sandbox
+                    || cores == 0
+                    || cores > cpu
+                    || mb == 0
+                    || mb > memory
+                    || request.os.as_ref().is_some_and(|os| os != &node.os)
+                    || request.arch.as_ref().is_some_and(|arch| arch != &node.arch)
+                    || !request
+                        .toolchains
+                        .iter()
+                        .all(|label| node.toolchains.contains(label))
+                {
+                    let rejected = failed(
+                        lease.id,
+                        lease.attempt,
+                        "worker cannot admit this request".into(),
+                    );
+                    // A duplicate lease may already be running on this host.
+                    if execution::claim(&root, &rejected.id, &rejected.attempt).is_ok() {
+                        outbox.complete(rejected, logs::Logs::default()).await?;
+                    }
+                    continue;
+                }
+                cpu -= cores;
+                memory -= mb;
+                let (client, path, stop) = (control.clone(), root.clone(), stopping.clone());
+                let reports = outbox.clone();
+                tasks.spawn(async move {
+                    (cores, mb, handle(client, &path, lease, stop, reports).await)
+                });
+                next = Instant::now();
+            }
+            // Old controllers ignore wait_ms. Rate-limit only fast empty
+            // responses, without adding idle time after a normal long poll.
+            Ok(None) => next = started + Duration::from_millis(500),
+            Err(e) => {
+                eprintln!("{e}");
+                next = Instant::now() + HEARTBEAT;
             }
         }
     }

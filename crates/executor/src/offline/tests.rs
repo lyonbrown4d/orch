@@ -120,6 +120,7 @@ fn rejects_private_files_links_and_excessive_payloads() {
             &mut Budget {
                 entries: 10,
                 bytes: 5,
+                stats: reuse::Stats::default(),
             },
             &AtomicBool::new(false),
         )

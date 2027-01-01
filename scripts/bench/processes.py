@@ -116,19 +116,33 @@ class Memory:
             return proc.returncode, data.decode("utf-8", errors="replace")
 
 
-class Pool:
-    """No existing server URLs or credentials are accepted."""
+class Client:
+    """Only starts local test commands and the orch CLI."""
     def __init__(self, root, binaries, language, env, timeout):
         self.root = root
         self.cli = binaries / ("orch" + EXE)
-        self.server = binaries / ("orch-server" + EXE)
         self.language = language
         self.timeout = timeout
         self.memory = Memory()
+        self.base = env
+
+    def invoke(self, args, env, expect, diagnostics=True):
+        code, text = self.memory.run("client", [self.cli, "--json", *args], self.root,
+                                     env, self.timeout + 45)
+        if code != expect:
+            detail = f": {text[-2000:]}" if diagnostics else ""
+            raise RuntimeError(f"orch {args[0]} exited {code}, expected {expect}{detail}")
+        return json.loads(text)
+
+
+class Pool(Client):
+    """A disposable loopback control plane with its own credentials."""
+    def __init__(self, root, binaries, language, env, timeout):
+        super().__init__(root, binaries, language, env, timeout)
+        self.server = binaries / ("orch-server" + EXE)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.address = f"127.0.0.1:{sock.getsockname()[1]}"
-        self.base = env
         self.client = {**env, "ORCH_SERVER": "http://" + self.address,
                        "ORCH_TOKEN": secrets.token_hex(32)}
         self.worker_key = secrets.token_hex(32)
@@ -136,16 +150,28 @@ class Pool:
 
     def call(self, *args, expect=0, admin=False):
         env = {**self.client, "ORCH_ADMIN_TOKEN": self.admin_key} if admin else self.client
-        code, text = self.memory.run("client", [self.cli, "--json", *args], self.root,
-                                     env, self.timeout + 45)
-        if code != expect:
-            raise RuntimeError(f"orch {args[0]} exited {code}, expected {expect}: {text[-2000:]}")
-        return json.loads(text)
+        return self.invoke(args, env, expect)
+
+    @staticmethod
+    def lane(index):
+        return f"lane-{index}"
 
     @contextlib.contextmanager
-    def cluster(self, count, tools):
+    def cluster(self, count, tools, *, tls=False, offline=None):
         with contextlib.ExitStack() as stack:
             children = {}
+            server_config, worker_config = {}, {}
+            if tls:
+                from .tls import certificates
+                certificates(self.root)
+                self.client.update(ORCH_SERVER="https://" + self.address,
+                                   ORCH_CA_FILE=str(self.root / "ca.pem"))
+                server_config.update(ORCH_TLS_CERT=str(self.root / "server.pem"),
+                                     ORCH_TLS_KEY=str(self.root / "server.key"))
+                worker_config["ORCH_CA_FILE"] = self.client["ORCH_CA_FILE"]
+            if offline:
+                worker_config.update(ORCH_OFFLINE_CACHE=str(offline), ORCH_LOG_FORMAT="json")
+
             def launch(name, args, env, role):
                 path = self.root / f"{name}.log"
                 log = stack.enter_context(path.open("wb"))
@@ -155,7 +181,7 @@ class Pool:
                 children[name] = proc, path
 
             launch("control", ["--bind", self.address], {
-                **self.base, "ORCH_TOKEN": self.client["ORCH_TOKEN"],
+                **self.base, **server_config, "ORCH_TOKEN": self.client["ORCH_TOKEN"],
                 "ORCH_ADMIN_TOKEN": self.admin_key, "ORCH_WORKER_TOKEN": self.worker_key,
             }, "control")
             self.await_ready(children, 0)
@@ -166,7 +192,7 @@ class Pool:
                 launch(tag, ["--worker-only", "--controller", self.client["ORCH_SERVER"],
                              "--toolchain", self.language, "--toolchain", tag,
                              "--cpu", "1", "--memory-mb", "2048", "--concurrency", "1"],
-                       {**self.base, **windows, "ORCH_TOOLCHAIN_ROOTS": str(tools),
+                       {**self.base, **windows, **worker_config, "ORCH_TOOLCHAIN_ROOTS": str(tools),
                         "ORCH_WORKER_TOKEN": self.worker_key}, "workers")
             self.await_ready(children, count, tools)
             yield

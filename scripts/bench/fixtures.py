@@ -90,7 +90,23 @@ def prepare(language, root, env):
     return os.pathsep.join(map(str, roots)), version
 
 
-def workspace(seed, path, project, value, fail, env, mixed):
+def remote_seed(root, worker_cache):
+    """Build a portable Rust seed without the submitter's MSVC or registry paths."""
+    seed = root / "seed"
+    if worker_cache:
+        # Leave only the fixture manifest, lock, sources and test input.
+        clean = root / "seed-offline"
+        for item in (*INPUTS["rust"], "expected.txt"):
+            (clean / item).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(seed / item, clean / item)
+        return clean
+    (seed / ".cargo" / "config.toml").write_text(
+        '[source.crates-io]\nreplace-with = "orch-vendor"\n'
+        '[source.orch-vendor]\ndirectory = "vendor"\n', encoding="utf-8")
+    return seed
+
+
+def workspace(seed, path, project, value, fail, env, mixed, probe=None):
     shutil.copytree(seed, path)
     # One staged baseline, one unstaged edit, and one untracked assertion.
     (path / "expected.txt").unlink()
@@ -101,8 +117,11 @@ def workspace(seed, path, project, value, fail, env, mixed):
     if mixed:
         # Keep even sub-second tests in flight across the worker polling interval.
         (path / "overlap.txt").write_text("mixed acceptance only", encoding="utf-8")
-    return sum(p.stat().st_size for p in path.rglob("*")
-               if p.is_file() and ".git" not in p.relative_to(path).parts)
+    if probe is not None:
+        (path / "cache-probe.txt").write_bytes(probe)
+    files = [p.read_bytes() for p in path.rglob("*")
+             if p.is_file() and ".git" not in p.relative_to(path).parts]
+    return sum(map(len, files)), len(set(files))
 
 
 def local_env(base, home):

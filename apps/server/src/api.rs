@@ -28,6 +28,12 @@ impl Error {
     pub fn conflict(s: &str) -> Self {
         Self(StatusCode::CONFLICT, s.into())
     }
+    pub fn cache_miss() -> Self {
+        Self(
+            StatusCode::PRECONDITION_FAILED,
+            "snapshot blob evicted".into(),
+        )
+    }
 }
 impl From<String> for Error {
     fn from(v: String) -> Self {
@@ -82,7 +88,10 @@ async fn authorize(State(s): State<Shared>, req: Request, next: Next) -> Result<
         .unwrap_or("");
     let worker = matches!(
         path,
-        "/api/v1/worker/poll" | "/api/v1/worker/heartbeat" | "/api/v1/worker/finish"
+        "/api/v1/worker/poll"
+            | "/api/v1/worker/poll-delta"
+            | "/api/v1/worker/heartbeat"
+            | "/api/v1/worker/finish"
     );
     let compute = matches!(
         path,

@@ -90,11 +90,20 @@ pub struct Poll {
     pub concurrency: Option<usize>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Lease {
+pub struct Lease<S = Snapshot> {
     pub id: String,
     pub attempt: String,
-    pub submit: Submit,
+    pub submit: Submit<S>,
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaPoll {
+    pub poll: Poll,
+    pub cached: Vec<String>,
+}
+
+pub const MAX_ADVERTISED_BLOBS: usize = 512;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Heartbeat {
     pub id: String,

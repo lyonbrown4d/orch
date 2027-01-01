@@ -28,6 +28,15 @@ pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -Cluster
 pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -ComputeOnly -Native
 ```
 
+安装 [基准测试依赖](benchmarks.md) 与 OpenSSL 3 后，可在本机测试增量传输和跨机器客户端。下列验收只启动临时回环 HTTPS 控制面和两个 MXC Worker。Windows 仅在运行仓库内可信样例的临时 Worker 上启用 Win32k 兼容选项。
+
+```sh
+python -B -m unittest discover -s scripts -p test_benchmark.py
+python -B scripts/verify-incremental.py --bin-dir target/debug
+```
+
+测试依次验证全新上传、相同快照零内容上传、只传一个变化文件、绕过缓存完整提交。Node 每次写入自己的依赖副本，脚本检查原始种子不变，并从 Worker 日志确认后三次命中缓存且没有再次读取种子内容。随后用远程基准客户端通过临时 CA 连接这两个 Worker 所在的控制面，核对并发结果。独立机器的验证条件见[独立机器验收](remote-validation.md)。
+
 ## 发布前验收
 
 普通 CI 在 Linux、Windows 和 macOS 上检查临时服务和 Worker 协议。模拟 Worker 用同一会话轮询，验证首个心跳前任务处于 `reserved`，并覆盖日志重放、失败退出码与重启恢复。Linux 另跑三节点 Raft 测试，macOS 用 Seatbelt 跑两个真实 Worker。

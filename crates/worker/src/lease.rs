@@ -4,8 +4,10 @@ use crate::{
     client::Control,
     execution::{claim, execute, failed},
     logs::Logs,
+    recovery::Outbox,
 };
-use orch_model::{Ack, Finish, Heartbeat, Lease};
+use orch_executor::ExecutionError;
+use orch_model::{Ack, Heartbeat, Lease};
 use std::{
     path::Path,
     sync::{
@@ -58,40 +60,6 @@ impl Session {
             .unwrap()
             .acknowledge(ack.offset, body.logs.len())
     }
-
-    async fn finish(&self, finish: &Finish) -> Result<(), String> {
-        // Final acknowledgements advance the lease while draining queued logs.
-        let mut deadline = Instant::now() + DISCONNECT;
-        let mut retries = 2;
-        loop {
-            if Instant::now() >= deadline {
-                return Err("lease expired during completion".into());
-            }
-            match timeout_at(deadline, self.renew()).await {
-                Ok(Ok(())) => {
-                    deadline = Instant::now() + DISCONNECT;
-                    if !self.logs.lock().unwrap().empty() {
-                        continue;
-                    }
-                }
-                Ok(Err(_)) => {
-                    sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                Err(_) => return Err("lease expired while flushing logs".into()),
-            }
-            // Finish is idempotent for this attempt. Never repeat execution
-            // when only the response to a successful upload went missing.
-            match self.control.post::<_, Ack>("finish", finish).await {
-                Ok(_) => return Ok(()),
-                Err(error) if retries == 0 => return Err(error),
-                Err(_) => {
-                    retries -= 1;
-                    sleep(Duration::from_secs(1)).await;
-                }
-            }
-        }
-    }
 }
 
 pub(super) async fn handle(
@@ -99,6 +67,7 @@ pub(super) async fn handle(
     root: &Path,
     lease: Lease,
     stop: Arc<AtomicBool>,
+    outbox: Arc<Outbox>,
 ) -> Result<(), String> {
     let Lease {
         id,
@@ -106,6 +75,9 @@ pub(super) async fn handle(
         submit,
     } = lease;
     claim(root, &id, &attempt)?;
+    let pending = outbox
+        .prepare(&id, &attempt)
+        .map_err(|e| format!("recording lease: {e}"))?;
     let session = Session {
         id,
         attempt,
@@ -115,19 +87,23 @@ pub(super) async fn handle(
     };
     // An old lease may have expired during transfer. Confirm before doing work.
     let mut deadline = Instant::now() + DISCONNECT;
-    loop {
+    let confirmed = loop {
         if Instant::now() >= deadline {
-            return Err(format!("unconfirmed lease for {}", session.id));
+            break false;
         }
         match timeout_at(deadline, session.renew()).await {
-            Ok(Ok(())) => break,
+            Ok(Ok(())) => break true,
             Ok(Err(_)) => sleep(Duration::from_secs(1)).await,
-            Err(_) => return Err(format!("unconfirmed lease for {}", session.id)),
+            Err(_) => break false,
         }
+    };
+    if !confirmed || stop.load(Ordering::Acquire) || session.cancel.0.load(Ordering::Acquire) {
+        pending
+            .reject()
+            .map_err(|e| format!("rejecting lease: {e}"))?;
+        return Ok(());
     }
-    if stop.load(Ordering::Acquire) {
-        session.cancel.0.store(true, Ordering::Release);
-    }
+    pending.disarm().map_err(|e| format!("arming lease: {e}"))?;
     let cancel = session.cancel.0.clone();
     let logs = session.logs.clone();
     let dir = root.to_owned();
@@ -163,15 +139,17 @@ pub(super) async fn handle(
         }
     };
     let finish = match result.map_err(|e| format!("executor failed: {e}"))? {
-        Ok((exit_code, artifacts)) => Finish {
-            id: session.id.clone(),
-            attempt: session.attempt.clone(),
-            exit_code: Some(exit_code),
-            error: None,
-            timed_out: false,
-            artifacts,
-        },
-        Err(error) => failed(session.id.clone(), session.attempt.clone(), error),
+        Ok(completed) => completed.finish(session.id.clone(), session.attempt.clone()),
+        Err(ExecutionError::Failed(error)) => {
+            failed(session.id.clone(), session.attempt.clone(), error)
+        }
+        Err(ExecutionError::Unconfirmed(error)) => {
+            return Err(format!(
+                "{}: termination unconfirmed, reservation retained: {error}",
+                session.id
+            ));
+        }
     };
-    session.finish(&finish).await
+    let logs = std::mem::take(&mut *session.logs.lock().unwrap());
+    outbox.complete(finish, logs).await
 }

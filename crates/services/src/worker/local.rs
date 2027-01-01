@@ -29,6 +29,7 @@ impl Engine {
                 } else {
                     r.active(&w.name)
                         && !r.deleting
+                        && !r.replacements.contains_key(&w.name)
                         && r.retiring.is_empty()
                         && r.nodes.get(&w.name) == Some(&request.node)
                         && r.app.workloads.contains(w)
@@ -49,34 +50,10 @@ impl Engine {
             return Err("wrong worker".into());
         }
         if request.op == "capacity" {
-            let mut info = sysinfo::System::new();
-            info.refresh_memory();
-            let cores = std::thread::available_parallelism()
-                .map_err(|e| e.to_string())?
-                .get();
-            return Ok(DriverResponse {
-                cpu: cores as u64 * 1000,
-                memory: info.total_memory(),
-                runtimes: [
-                    "process",
-                    "docker",
-                    "podman",
-                    "containerd",
-                    "systemd",
-                    "windows-service",
-                    "firecracker",
-                ]
-                .into_iter()
-                .filter(|runtime| match *runtime {
-                    "systemd" | "firecracker" => cfg!(target_os = "linux"),
-                    "windows-service" => cfg!(windows),
-                    _ => true,
-                })
-                .filter(|runtime| orch_drivers::policy::require(runtime).is_ok())
-                .map(String::from)
-                .collect(),
-                ..Default::default()
-            });
+            let compute = self.0.compute_budget;
+            return tokio::task::spawn_blocking(move || super::resources::snapshot(compute))
+                .await
+                .map_err(|e| format!("sample node capacity: {e}"))?;
         }
         let w = &request.workload;
         if !valid_name(&request.app)
@@ -87,6 +64,7 @@ impl Engine {
             return Err("invalid driver request".into());
         }
         w.spec.validate()?;
+        w.health.validate(w)?;
         // Length prefix disambiguates a-b/c vs a/b-c.
         let id = format!("{}-{}-{}", request.app.len(), request.app, w.name);
         let lock = {
@@ -99,20 +77,25 @@ impl Engine {
         };
         let requested = Instant::now();
         let permit = lock.lock_owned().await;
-        if matches!(request.op.as_str(), "ensure" | "recover" | "stop") {
+        // A probe can also execute a command. Check its current assignment.
+        if matches!(request.op.as_str(), "ensure" | "recover" | "stop" | "probe") {
             self.authorize_mutation(&request).await?;
         }
-        let driver = self.0.driver.clone();
+        let engine = self.clone();
         tokio::task::spawn_blocking(move || {
+            let driver = &engine.0.driver;
             // Keep serializing operations even after an HTTP caller disconnects.
             let _permit = permit;
             let mut out = DriverResponse::default();
             let w = request.workload;
             match request.op.as_str() {
-                "stop" => driver.stop(&id, &w.spec)?,
+                "stop" => {
+                    driver.stop(&id, &w.spec)?;
+                    engine.0.probes.reset(&id);
+                }
                 "logs" => out.logs = driver.logs(&id, &w.spec, request.tail)?,
                 "ensure" | "recover" | "probe" => {
-                    return observe(&driver, &id, &request.app, &w, &request.op, requested);
+                    return observe(&engine, &id, &request.app, &w, &request.op, requested);
                 }
                 _ => return Err("unknown driver operation".to_string()),
             }
@@ -141,29 +124,37 @@ fn exited(driver: &orch_drivers::Driver, id: &str, w: &Workload) -> Result<Drive
 }
 
 fn observe(
-    driver: &orch_drivers::Driver,
+    engine: &Engine,
     id: &str,
     app: &str,
     w: &Workload,
     op: &str,
     requested: Instant,
 ) -> Result<DriverResponse, String> {
+    let driver = &engine.0.driver;
+    let probes = &engine.0.probes;
     let spec = &w.spec;
     let deadline = (op != "probe" && w.rollout_deadline_secs > 0)
         .then(|| requested + Duration::from_secs(w.rollout_deadline_secs));
     let expired = || deadline.is_some_and(|d| Instant::now() >= d);
     let has_probe = w.health_port != 0 || !spec.health_exec.is_empty();
-    if op == "recover" && has_probe && driver.running(id, spec)? {
-        let address = driver.address(id, spec).unwrap_or_default();
-        if driver
-            .probe(id, spec, &address, w.health_port, Duration::from_secs(1))
-            .is_err()
-        {
+    if op == "recover" && driver.running(id, spec)? {
+        let failed = if has_probe {
+            let address = driver.address(id, spec).unwrap_or_default();
+            driver
+                .probe(id, spec, &address, w.health_port, Duration::from_secs(1))
+                .is_err()
+        } else {
+            probes.needs_recovery(id, &w.health)
+        };
+        if failed {
             driver.stop(id, spec)?;
+            probes.reset(id);
         }
     }
     let launch = !driver.running(id, spec)?;
     if launch {
+        probes.reset(id);
         if op == "probe" {
             return exited(driver, id, w);
         }
@@ -187,13 +178,24 @@ fn observe(
             // Only remove an instance launched by this particular invocation.
             if launch {
                 driver.stop(id, spec)?;
+                probes.reset(id);
             }
             return Err("rollout deadline exceeded".into());
         }
         if !driver.running(id, spec)? {
+            probes.reset(id);
             return exited(driver, id, w);
         }
         let address = driver.address(id, spec).unwrap_or_default();
+        if w.health.enabled() {
+            let report = probes.inspect(driver, id, w, &address, deadline);
+            if expired() {
+                continue;
+            }
+            if let Some(response) = report {
+                return Ok(response);
+            }
+        }
         if has_probe {
             let timeout = limit
                 .saturating_duration_since(Instant::now())

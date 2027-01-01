@@ -10,8 +10,8 @@
   Default: CLI, authentication, process services, DNS, ingress and the job protocol.
   -ComputeOnly skips service deployments, DNS and ingress.
   -Cluster adds three Raft voters, workload placement and leader failover.
-  -Native requires MXC on the test host. -Docker requires a local Docker Engine
-  with the specified image already present. Neither option starts by default.
+  -Native requires MXC. -Docker and -Podman require local engines with the
+  specified image present. -DindRoot is supplied by smoke-dind.sh on CI.
 #>
 [CmdletBinding()]
 param(
@@ -20,13 +20,21 @@ param(
     [switch]$Cluster,
     [switch]$Native,
     [switch]$Docker,
+    [switch]$Podman,
+    [string]$DindRoot,
     [string]$Image = 'alpine:3.21',
     [ValidateRange(10,600)] [int]$TimeoutSeconds = 75
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if ($ComputeOnly -and ($Cluster -or $Docker)) { throw '-ComputeOnly cannot be combined with -Cluster or -Docker' }
+if ($ComputeOnly -and ($Cluster -or $Docker -or $Podman)) { throw '-ComputeOnly requires compute checks only' }
+if ($DindRoot -and (-not $Cluster -or -not $IsLinux -or $env:GITHUB_ACTIONS -ne 'true')) {
+    throw 'DinD checks require the isolated Linux CI cluster'
+}
+if ($Docker -or $Podman -or $DindRoot) {
+    . (Join-Path $PSScriptRoot 'rust-smoke-containers.ps1')
+}
 $suffix = if ($IsWindows) { '.exe' } else { '' }
 $cli = (Resolve-Path -LiteralPath (Join-Path $BinDir "orch$suffix")).Path
 $server = (Resolve-Path -LiteralPath (Join-Path $BinDir "orch-server$suffix")).Path
@@ -57,7 +65,7 @@ function Get-OrchPort {
     return $port
 }
 
-function New-OrchProcess([string]$Binary, [string[]]$Arguments) {
+function New-OrchProcess([string]$Binary, [string[]]$Arguments, [string]$Engine) {
     $info = [Diagnostics.ProcessStartInfo]::new($Binary)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -72,6 +80,12 @@ function New-OrchProcess([string]$Binary, [string[]]$Arguments) {
         }
     }
     foreach ($name in $tokens.Keys) { $info.Environment[$name] = $tokens[$name] }
+    if ($Engine) {
+        foreach ($key in 'DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH') {
+            [void]$info.Environment.Remove($key)
+        }
+        $info.Environment['DOCKER_HOST'] = $Engine
+    }
     $info.Environment['NO_PROXY'] = '127.0.0.1,localhost'
     $proc = [Diagnostics.Process]::Start($info)
     return @{
@@ -81,9 +95,9 @@ function New-OrchProcess([string]$Binary, [string[]]$Arguments) {
     }
 }
 
-function Start-OrchNode([string]$Name, [string[]]$Arguments) {
+function Start-OrchNode([string]$Name, [string[]]$Arguments, [string]$Engine) {
     $data = Join-Path $root $Name
-    $child = New-OrchProcess $server (@('--node', $Name, '--data-dir', $data) + $Arguments)
+    $child = New-OrchProcess $server (@('--node', $Name, '--data-dir', $data) + $Arguments) $Engine
     $children.Add($child)
     return $child
 }
@@ -104,6 +118,9 @@ function Invoke-OrchCli([string[]]$Arguments, [int]$ExitCode = 0) {
         }
         if ($child.Process.ExitCode -ne $ExitCode) {
             throw "orch $($Arguments[0]) exited $($child.Process.ExitCode): $($child.Err.Result) $($child.Out.Result)"
+        }
+        if ($ExitCode -eq 125 -and -not $child.Out.Result) {
+            return ConvertFrom-Json -InputObject $child.Err.Result -NoEnumerate
         }
         return ConvertFrom-Json -InputObject $child.Out.Result -NoEnumerate
     } finally { $child.Process.Dispose() }
@@ -150,11 +167,14 @@ function Test-OrchJobs {
     $other = Invoke-OrchCli @('run','--workspace',$source,'--detach','--','sample')
     Assert-OrchCondition ($job.snapshot_id -ne $other.snapshot_id) 'A change did not create a new snapshot'
     # Fake only the execution side; this exercises actual HTTP, CAS, workspace and CLI code.
-    $node = @{ id='synthetic'; os='linux'; arch='amd64'; cpu=1; memory_mb=512; sandbox=$false; toolchains=@() }
+    $node = @{ id='synthetic'; os='linux'; arch='amd64'; cpu=1; memory_mb=512; sandbox=$false; toolchains=@()
+        session=[guid]::NewGuid().ToString() }
     Assert-OrchCondition ($null -eq (Invoke-OrchWorker poll $node)) 'An incapable node got a lease'
     $node.sandbox = $true
     $lease = Invoke-OrchWorker poll $node
     Assert-OrchCondition ($lease.id -eq $job.id -and $lease.submit.snapshot.id -eq $job.snapshot_id) 'Lease mismatch'
+    $reserved = Invoke-OrchCli @('get','job',$job.id)
+    Assert-OrchCondition ($reserved.status -eq 'reserved') 'Lease was not reserved before worker authorization'
     Assert-OrchCondition ($null -eq (Invoke-OrchWorker poll $node)) 'CPU was overcommitted'
     $batch = @{ id=$lease.id; attempt=$lease.attempt; offset=0; logs=@('smoke-line') }
     foreach ($repeat in 1..2) {
@@ -175,9 +195,15 @@ function Test-OrchJobs {
     $failed = Invoke-OrchCli @('run','--workspace',$source,'--detach','--','fail')
     $lease = Invoke-OrchWorker poll $node
     Assert-OrchCondition ($lease.id -eq $failed.id) 'Reservation not released'
+    $ack = Invoke-OrchWorker heartbeat @{id=$lease.id;attempt=$lease.attempt;offset=0;logs=@()}
+    Assert-OrchCondition (-not $ack.cancel) 'Failure fixture was not authorized'
     $null = Invoke-OrchWorker finish @{id=$lease.id;attempt=$lease.attempt;exit_code=19;timed_out=$false}
     $failedResult = Invoke-OrchCli @('wait',$failed.id) 19
     Assert-OrchCondition ($failedResult.status -eq 'failed') 'Non-zero worker exit masked'
+    $recent = Invoke-OrchCli @('jobs','--limit','1')
+    $previous = Invoke-OrchCli @('get','jobs','--limit','1','--after',$recent[0].id)
+    Assert-OrchCondition ($recent.Count -eq 1 -and $previous.Count -eq 1 -and $recent[0].id -ne $previous[0].id) 'Job cursor repeated or skipped a page'
+    Assert-OrchCondition ($job.submit_body_bytes -gt $job.snapshot_bytes -and $job.snapshot_bytes -eq 14) 'Incorrect snapshot size'
     Write-Host 'PASS compute submission, lease, reservation, cancellation, logs, artifacts, exit code'
     return $job.id
 }
@@ -274,11 +300,13 @@ function Test-OrchNativeWorker {
         $capability = ConvertTo-Json -InputObject $worker -Compress
         Assert-OrchCondition $worker.sandbox 'Worker does not support MXC'
         Wait-OrchState { 'peer' -in (Invoke-OrchCli @('nodes')).id } 'second worker registration' $peer
+        $peerInfo = (Invoke-OrchCli @('nodes')) | Where-Object { $_.id -eq 'peer' }
+        Assert-OrchCondition $peerInfo.sandbox 'Second worker does not support MXC'
         $job = Invoke-OrchCli (@('run','--workspace',$work,'--timeout','20','--detach','--toolchain','lane-a','--artifact','input.txt','--') + $command)
         [IO.File]::WriteAllText((Join-Path $work 'input.txt'), 'isolated-peer')
         $second = Invoke-OrchCli (@('run','--workspace',$work,'--timeout','20','--detach','--toolchain','lane-b','--') + $command)
         Wait-OrchState {
-            (Invoke-OrchCli @('get','job',$job.id)).status -notin 'queued','running'
+            (Invoke-OrchCli @('get','job',$job.id)).status -notin 'queued','reserved','running'
         } 'MXC execution' $child
         $lines = Invoke-OrchCli @('logs',$job.id)
         $capability += " Logs: $($lines -join ' ')"
@@ -295,28 +323,6 @@ function Test-OrchNativeWorker {
         throw "Native run failed. Capability: $capability. $($_.Exception.Message)"
     }
     Write-Host 'PASS two real MXC workers, toolchain placement, snapshot isolation and artifact recovery'
-}
-
-function Test-OrchDockerService {
-    if ($env:DOCKER_HOST -and $env:DOCKER_HOST -notmatch '^(unix|npipe)://') { throw 'Use a local Docker socket' }
-    $address = & docker context inspect --format '{{.Endpoints.docker.Host}}'
-    if ($LASTEXITCODE -ne 0 -or $address -notmatch '^(unix|npipe)://') { throw 'Use a local Docker context' }
-    & docker image inspect $Image | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Missing local image $Image" }
-    $name = "docker-$runId"
-    $file = Join-Path $root 'container.json'
-    @{name=$name;workloads=@(@{name='test';spec=@{runtime='docker';image=$Image;command=@('sleep','180')}})} |
-        ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $file -Encoding utf8NoBOM
-    try {
-        $view = Invoke-OrchCli @('apply','-f',$file)
-        Assert-OrchCondition ($view.state -eq 'running') "Docker deploy failed: $($view.errors)"
-        $restarted = Invoke-OrchCli @('restart',$name)
-        Assert-OrchCondition ($restarted.state -eq 'running') 'Docker restart failed'
-    } finally {
-        $deleted = Invoke-OrchCli @('delete',$name)
-        Assert-OrchCondition ($deleted.state -eq 'deleted') 'Docker cleanup failed'
-    }
-    Write-Host 'PASS Docker service'
 }
 
 function Get-OrchInstances($View, [hashtable]$Workloads, [int]$ExpectedNodes) {
@@ -420,7 +426,8 @@ function Test-OrchCluster {
                 $options += @('--service-peer',"node-$other=http://$($addresses[$other])")
             }
         }
-        $nodes[$index] = Start-OrchNode "node-$index" $options
+        $engine = if ($DindRoot) { Get-OrchDindSocket "node-$index" }
+        $nodes[$index] = Start-OrchNode "node-$index" $options $engine
     }
     foreach ($index in 1..3) {
         $endpoint = "http://$($addresses[$index])"
@@ -435,6 +442,10 @@ function Test-OrchCluster {
     $job = Invoke-OrchCli @('run','--workspace',$source,'--detach','--','sample')
     Assert-OrchCondition ($job.status -eq 'queued') 'Follower could not route submission'
     Test-OrchPlacement "node-$($followers[1])"
+    if ($DindRoot) {
+        Test-OrchDindPlacement "node-$($followers[1])"
+        Test-OrchPersistentService docker -Distributed
+    }
     Stop-OrchNode $nodes[$leader]
     foreach ($index in $followers) {
         $endpoint = "http://$($addresses[$index])"
@@ -474,6 +485,10 @@ try {
     $unauth = Invoke-WebRequest "$endpoint/api/v1/jobs" -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
     $denied = Invoke-WebRequest "$endpoint/api/v1/apps" -Headers @{Authorization="Bearer $($tokens.ORCH_TOKEN)"} -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
     Assert-OrchCondition ($unauth.StatusCode -eq 401 -and $denied.StatusCode -in 401,403) 'Role boundary missing'
+    $client = @{Authorization="Bearer $($tokens.ORCH_TOKEN)"}
+    $bootstrap = Invoke-WebRequest "$endpoint/api/v1/orch-vpn/bootstrap" -Headers $client -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
+    $maintenance = Invoke-WebRequest "$endpoint/api/v1/maintenance/jobs/sample/confirm-stopped" -Method Post -Headers $client -NoProxy -TimeoutSec 3 -SkipHttpErrorCheck
+    Assert-OrchCondition ($bootstrap.StatusCode -eq 401 -and $maintenance.StatusCode -eq 401) 'Client allowed administrative actions'
     Write-Host 'PASS readiness and role checks'
     $jobId = Test-OrchJobs
     if (-not $ComputeOnly) { Test-OrchService $dnsPort $ingressPort }
@@ -483,7 +498,8 @@ try {
     $persisted = Invoke-OrchCli @('get','job',$jobId)
     Assert-OrchCondition ($persisted.status -eq 'succeeded') 'Job not persisted across restart'
     Write-Host 'PASS state recovery'
-    if ($Docker) { Test-OrchDockerService }
+    if ($Docker) { Test-OrchPersistentService docker }
+    if ($Podman) { Test-OrchPersistentService podman }
     if ($Cluster) { Test-OrchCluster }
     if ($Native) { Test-OrchNativeWorker }
 } finally {

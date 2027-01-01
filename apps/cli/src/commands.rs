@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "orch",
-    version,
+    version = option_env!("ORCH_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "Run distributed jobs and manage services",
     after_help = "Set ORCH_TOKEN for compute and ORCH_ADMIN_TOKEN for administration. ORCH_CA_FILE accepts a PEM bundle for a private CA. Use 'orch run -- PROGRAM [ARGS]...' to verify the current workspace."
 )]
@@ -20,7 +20,7 @@ pub(crate) struct Cli {
     )]
     pub(crate) server: String,
 
-    /// Group services as APP.NAMESPACE and named volumes as NAMESPACE.VOLUME.
+    /// Select a service namespace. Lists include all namespaces if omitted.
     #[arg(short = 'n', long, env = "ORCH_NAMESPACE", global = true)]
     pub(crate) namespace: Option<String>,
 
@@ -42,7 +42,7 @@ pub(crate) enum Command {
     #[command(after_help = "Example: orch run --os linux --memory 2Gi -- go test ./...")]
     Run(jobs::Run),
     /// List compute jobs.
-    Jobs,
+    Jobs(jobs::Page),
     /// List execution nodes and capabilities.
     Nodes,
     /// Wait for a job and return its exit code. Ctrl+C detaches.
@@ -65,6 +65,17 @@ pub(crate) enum Command {
     Compose(Compose),
     /// Request cancellation.
     Cancel { id: String },
+    /// Release an Unknown job's reservation after verifying the process has stopped (admin).
+    ConfirmStopped {
+        id: String,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        reason: String,
+        /// Confirm that this attempt cannot still be executing.
+        #[arg(long, required = true)]
+        confirmed: bool,
+    },
     /// Read job output or the last lines of an app workload.
     Logs {
         /// Job ID, or app name with --workload.
@@ -120,9 +131,24 @@ pub(crate) enum Compose {
 
 #[derive(Subcommand)]
 pub(crate) enum Raft {
+    /// Inspect the local term, leader, applied index and quorum acknowledgement.
     Status,
+    /// List voters, learners and approved candidates with their addresses.
     Members,
-    AddVoter { id: u64 },
+    /// Approve a controller and promote it once its log catches up.
+    AddVoter {
+        id: u64,
+        /// Trusted Raft IP:port. Required when adding an unknown controller.
+        #[arg(long)]
+        address: Option<std::net::SocketAddr>,
+        /// Trusted API origin used by followers after a leadership change.
+        #[arg(long)]
+        api_url: Option<String>,
+        /// Record approval and wait for gossip or a later manual promotion.
+        #[arg(long)]
+        authorize_only: bool,
+    },
+    /// Revoke automatic admission and remove the voter, learner or candidate.
     RemoveVoter { id: u64 },
 }
 
@@ -178,7 +204,7 @@ impl FileInput {
 #[derive(Subcommand)]
 pub(crate) enum Resource {
     ServiceNodes,
-    Jobs,
+    Jobs(jobs::Page),
     Job { id: String },
     Nodes,
     Apps,
@@ -195,9 +221,9 @@ pub(crate) enum Resource {
 #[derive(Args)]
 pub(crate) struct Scope {
     pub(crate) name: String,
-    /// Limit the operation to one workload in this app.
+    /// Limit the operation to these workloads. Repeat for a single batch.
     #[arg(long)]
-    pub(crate) workload: Option<String>,
+    pub(crate) workload: Vec<String>,
 }
 
 #[derive(Subcommand)]

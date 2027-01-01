@@ -1,9 +1,11 @@
 //! Resolve startup options once, before creating any storage or opening sockets.
+mod capacity;
 mod cli;
 mod sources;
 #[cfg(test)]
 mod tests;
 mod validation;
+pub(crate) use validation::check_url;
 
 use anyhow::Result;
 use clap::Parser;
@@ -29,7 +31,10 @@ pub struct Config {
     pub concurrency: usize,
     pub toolchains: Vec<String>,
     pub dns: Option<SocketAddr>,
+    pub dns_zone: String,
     pub ingress: Option<SocketAddr>,
+    pub ingress_http: Vec<SocketAddr>,
+    pub ingress_https: Vec<SocketAddr>,
     pub public_url: Option<String>,
     pub gossip: Option<SocketAddr>,
     pub gossip_advertise: Option<SocketAddr>,
@@ -62,7 +67,10 @@ impl Default for Config {
             concurrency: 1,
             toolchains: vec![],
             dns: None,
+            dns_zone: "orch".into(),
             ingress: None,
+            ingress_http: vec![],
+            ingress_https: vec![],
             public_url: None,
             gossip: None,
             gossip_advertise: None,

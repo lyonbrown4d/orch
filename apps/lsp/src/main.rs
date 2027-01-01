@@ -1,7 +1,14 @@
 //! Stdio language server for local orch documents. It never opens the URI,
 //! invokes a runtime, contacts the control plane or reads the host environment.
+mod diagnostics;
 mod editor;
+mod fields;
+mod navigation;
+mod syntax;
+#[cfg(test)]
+mod tests;
 
+use diagnostics::diagnose;
 use editor::{completions, hover};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Response};
 use serde_json::{Value, json};
@@ -10,11 +17,30 @@ use std::{collections::HashMap, error::Error, path::Path};
 type Outcome = Result<(), Box<dyn Error>>;
 
 fn main() -> Outcome {
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|s| s.to_str()),
+        Some("-V" | "--version")
+    ) {
+        println!(
+            "orch-lsp {}",
+            option_env!("ORCH_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
+        return Ok(());
+    }
     let (connection, threads) = Connection::stdio();
     connection.initialize(json!({
         "textDocumentSync": {"openClose": true, "change": 1},
         "completionProvider": {},
-        "hoverProvider": true
+        "hoverProvider": true,
+        "definitionProvider": true,
+        "referencesProvider": true,
+        "renameProvider": true,
+        "documentSymbolProvider": true,
+        "foldingRangeProvider": true,
+        "codeActionProvider": {"codeActionKinds": ["quickfix"]}
     }))?;
     serve(&connection)?;
     drop(connection);
@@ -30,41 +56,7 @@ fn serve(connection: &Connection) -> Outcome {
                 if connection.handle_shutdown(&request)? {
                     return Ok(());
                 }
-                let response = match request.method.as_str() {
-                    "textDocument/hover" => {
-                        let info = request
-                            .params
-                            .pointer("/textDocument/uri")
-                            .and_then(Value::as_str)
-                            .and_then(|uri| documents.get(uri))
-                            .and_then(|source| hover(source, &request.params["position"]));
-                        Response::new_ok(request.id, info)
-                    }
-                    "textDocument/completion" => {
-                        let items = request
-                            .params
-                            .pointer("/textDocument/uri")
-                            .and_then(Value::as_str)
-                            .and_then(|uri| {
-                                documents.get(uri).map(|source| {
-                                    let line = request
-                                        .params
-                                        .pointer("/position/line")
-                                        .and_then(Value::as_u64)
-                                        .unwrap_or_default()
-                                        as usize;
-                                    completions(document_path(uri), source, line)
-                                })
-                            })
-                            .unwrap_or_default();
-                        Response::new_ok(request.id, items)
-                    }
-                    _ => Response::new_err(
-                        request.id,
-                        ErrorCode::MethodNotFound as i32,
-                        "unsupported method".to_string(),
-                    ),
-                };
+                let response = respond(request, &documents);
                 connection.sender.send(Message::Response(response))?;
             }
             Message::Notification(note) => {
@@ -130,76 +122,43 @@ fn publish(
     Ok(())
 }
 
-fn diagnose(path: &Path, source: &str) -> Vec<Value> {
-    let Err(message) = orch_manifest::parse(path, source) else {
-        return vec![];
-    };
-    // Validation failures that relate to the whole document use its first line.
-    let line = message
-        .split_once("line ")
-        .and_then(|(_, suffix)| suffix.split(|c: char| !c.is_ascii_digit()).next())
-        .and_then(|number| number.parse::<usize>().ok())
-        .unwrap_or(1)
-        .saturating_sub(1)
-        .min(source.split('\n').count() - 1);
-    let end = source
-        .lines()
-        .nth(line)
-        .unwrap_or_default()
-        .encode_utf16()
-        .count();
-    vec![json!({
-        "range": {
-            "start": {"line": line, "character": 0},
-            "end": {"line": line, "character": end}
-        },
-        "severity": 1,
-        "source": "orch",
-        "message": message
-    })]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hover_only_describes_keys() {
-        let text = "  resources = '1/2Gi'";
-        assert!(hover(text, &json!({"line":0,"character":4})).is_some());
-        assert!(hover(text, &json!({"line":0,"character":17})).is_none());
-    }
-
-    #[test]
-    fn lifecycle_keys_have_completion_help() {
-        let items = completions(Path::new("app.orch"), "[service.web]\n", 1);
-        for field in [
-            "kind",
-            "health_path",
-            "health_exec",
-            "rollout_order",
-            "rollout_deadline_secs",
-            "restart_policy",
-        ] {
-            assert!(
-                items
-                    .iter()
-                    .any(|item| item["label"] == field && item["documentation"].is_string())
-            );
-        }
-    }
-
-    #[test]
-    fn current_buffer_produces_and_clears_diagnostics() {
-        let path = document_path("file:///work/dirty.orch#tag");
-        let bad = "name='demo'\n[service.web]\nimage = ?\n";
-        assert_eq!(diagnose(path, bad)[0]["range"]["start"]["line"], 2);
-        let good = bad.replace('?', "'nginx'");
-        assert!(diagnose(path, &good).is_empty());
-        assert!(
-            completions(path, &good, 2)
-                .iter()
-                .any(|item| item["insertText"] == "ports = ")
+fn respond(request: lsp_server::Request, documents: &HashMap<String, String>) -> Response {
+    let lsp_server::Request { id, method, params } = request;
+    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        return Response::new_err(
+            id,
+            ErrorCode::MethodNotFound as i32,
+            "unsupported method".into(),
         );
+    };
+    let Some(source) = documents.get(uri) else {
+        return Response::new_ok(id, Value::Null);
+    };
+    let path = document_path(uri);
+    match method.as_str() {
+        "textDocument/hover" => Response::new_ok(id, hover(path, source, &params["position"])),
+        "textDocument/completion" => {
+            let line = params
+                .pointer("/position/line")
+                .and_then(Value::as_u64)
+                .unwrap_or_default() as usize;
+            let suggestions = editor::dependencies(path, source, &params["position"])
+                .unwrap_or_else(|| completions(path, source, line));
+            Response::new_ok(id, suggestions)
+        }
+        "textDocument/definition"
+        | "textDocument/references"
+        | "textDocument/rename"
+        | "textDocument/documentSymbol"
+        | "textDocument/foldingRange"
+        | "textDocument/codeAction" => match navigation::query(uri, source, &method, &params) {
+            Ok(data) => Response::new_ok(id, data),
+            Err(reason) => Response::new_err(id, ErrorCode::InvalidParams as i32, reason.into()),
+        },
+        _ => Response::new_err(
+            id,
+            ErrorCode::MethodNotFound as i32,
+            "unsupported method".into(),
+        ),
     }
 }

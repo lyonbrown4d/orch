@@ -34,11 +34,21 @@ fn name(id: &str) -> Outcome<String> {
 #[derive(Debug, Clone)]
 pub struct Driver {
     root: PathBuf,
+    dns_zone: String,
 }
 
 impl Driver {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            dns_zone: "orch".into(),
+        }
+    }
+
+    /// Set the same normalized zone used by the controller's DNS publisher.
+    pub fn with_dns_zone(mut self, zone: &str) -> Self {
+        self.dns_zone = zone.to_owned();
+        self
     }
 
     pub fn start(&self, id: &str, spec: &Spec) -> Outcome<()> {
@@ -54,8 +64,8 @@ impl Driver {
             return Ok(());
         }
         match spec.runtime.as_str() {
-            "docker" | "podman" => container::start(&n, spec, app),
-            "containerd" => container::cri_start(&n, spec, &self.root, app),
+            "docker" | "podman" => container::start(&n, spec, app, &self.dns_zone),
+            "containerd" => container::cri_start(&n, spec, &self.root, app, &self.dns_zone),
             "process" | "firecracker" => native::start(&n, spec, &self.root),
             "systemd" => systemd::start(&n, spec),
             #[cfg(windows)]

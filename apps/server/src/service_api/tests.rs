@@ -33,12 +33,16 @@ async fn temporary_control_plane_checks_all_service_routes_without_starting_work
         .unwrap();
     let routes = router(
         Config {
+            compute_budget: Some((1, 128)),
             dir: temp.path().to_owned(),
             node_id: "local".into(),
             peers: Vec::new(),
             token: "unused".into(),
             dns: None,
             ingress: None,
+            dns_zone: "Lab.Example.".into(),
+            ingress_http: vec![],
+            ingress_https: vec![],
         },
         kv.clone(),
     )
@@ -52,19 +56,38 @@ async fn temporary_control_plane_checks_all_service_routes_without_starting_work
         "routes",
         "events",
         "events?node=local&limit=1",
+        "events?namespace=qa&node=local&limit=1",
+        "apps?namespace=dev",
+        "routes?namespace=default",
     ] {
         let (code, body) = request(&routes, path, None).await;
         assert_eq!(code, StatusCode::OK, "GET {path}");
         assert_eq!(body, json!([]));
     }
+    let (code, body) = request(&routes, "orch-vpn/bootstrap", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["backend"], "wireguard");
+    assert_eq!(body["dns_zone"], "lab.example");
+    assert_eq!(body["container_routes"], json!([]));
+    assert_eq!(body["domains"], json!({}));
     let (code, body) = request(&routes, "health", None).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(body["healthy"], true);
     assert_eq!(body["checked_apps"], 0);
+    assert_eq!(body["dns_zone"], "lab.example");
+    assert_eq!(body["ingress_http"], json!([]));
+    assert_eq!(body["ingress_https"], json!([]));
     let (code, body) = request(&routes, "service-nodes", None).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(body[0]["reachable"], true);
     assert_eq!(body[0]["node"], "local");
+    assert_eq!(body[0]["compute_cpu_millis"], 1000);
+    assert_eq!(body[0]["compute_memory_bytes"], 128 * 1024 * 1024);
+    assert_eq!(body[0]["reserved_cpu_millis"], 0);
+    assert!(
+        body[0]["free_cpu_millis"].as_u64().unwrap()
+            <= body[0]["available_cpu_millis"].as_u64().unwrap()
+    );
     let (code, body) = request(&routes, "hostinfo", None).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(body["host"]["os"], std::env::consts::OS);
@@ -87,6 +110,31 @@ async fn temporary_control_plane_checks_all_service_routes_without_starting_work
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         ("apps/missing/rollback", json!({}), StatusCode::CONFLICT),
+        (
+            "apps/missing/migrate?namespace=dev",
+            json!({"target":"remote","workloads":["api","db"]}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "apps/missing/stop",
+            json!({"workloads":[]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "apps/missing/stop",
+            json!({"workloads":null}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "apps/missing/delete",
+            json!({"workloads":["api"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "workloads/missing/api/start",
+            json!({"workloads":["db"]}),
+            StatusCode::BAD_REQUEST,
+        ),
         ("apps/missing/unsupported", json!({}), StatusCode::NOT_FOUND),
         (
             "workloads/missing/api/delete",

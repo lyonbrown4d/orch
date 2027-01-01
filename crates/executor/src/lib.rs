@@ -4,9 +4,15 @@
 //! writable grant. Toolchain grants are supplied by the worker administrator.
 
 mod command;
+mod monitor;
+mod offline;
 mod policy;
+mod preflight;
 
-use mxc_sdk::v1::{self, WaitResult};
+pub use monitor::ExecutionError;
+pub use preflight::preflight;
+
+use mxc_sdk::v1;
 use std::{
     env,
     io::{self, Read},
@@ -88,39 +94,6 @@ fn pump(mut stream: impl Read, source: &str, log: impl Fn(String)) -> io::Result
     }
 }
 
-fn monitor(
-    process: &mut v1::MxcProcess,
-    started: Instant,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<i32, String> {
-    loop {
-        match process.try_wait_detailed() {
-            Ok(Some(WaitResult::Exited(code))) => return Ok(code),
-            Ok(Some(WaitResult::TimedOut)) => return Err("timed out".into()),
-            Ok(None) => {}
-            Err(e) => {
-                let _ = process.kill();
-                return Err(format!("MXC wait failed: {e}"));
-            }
-        }
-        let cancelled = cancel.load(Ordering::Acquire);
-        if cancelled || started.elapsed() >= timeout {
-            let termination = if cancelled {
-                process.kill()
-            } else {
-                process.kill_for_timeout()
-            };
-            termination.map_err(|e| format!("MXC termination failed: {e}"))?;
-            process
-                .wait_detailed()
-                .map_err(|e| format!("MXC cleanup failed: {e}"))?;
-            return Err(if cancelled { "cancelled" } else { "timed out" }.into());
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
 /// Run a single isolated job. A nonzero exit is a valid job result, distinct
 /// from a policy/launch failure. The sink runs concurrently from both readers.
 /// Call from a blocking worker with a bounded, nonblocking log sink.
@@ -131,6 +104,17 @@ pub fn execute(
     cancel: Arc<AtomicBool>,
     log: impl Fn(String) + Send + Sync + 'static,
 ) -> Result<i32, String> {
+    execute_checked(root, argv, timeout, cancel, log).map_err(|e| e.to_string())
+}
+
+/// Preserve whether MXC could confirm termination for lease-based callers.
+pub fn execute_checked(
+    root: &Path,
+    argv: &[String],
+    timeout: Duration,
+    cancel: Arc<AtomicBool>,
+    log: impl Fn(String) + Send + Sync + 'static,
+) -> Result<i32, ExecutionError> {
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled".into());
     }
@@ -140,20 +124,34 @@ pub fn execute(
         .prefix("orch-home-")
         .tempdir()
         .map_err(|e| format!("create isolated home: {e}"))?;
+    let home_path = directory(home.path())?;
+    #[cfg(windows)]
+    offline::cargo_temp(&home_path).map_err(|e| format!("prepare private Cargo home: {e}"))?;
     let req = policy::request(
         &root,
-        &directory(home.path())?,
+        &home_path,
         argv,
         timeout,
         env::var_os("ORCH_TOOLCHAIN_ROOTS").as_deref(),
     )?;
+    if let Some(seed) = env::var_os("ORCH_OFFLINE_CACHE") {
+        let policy = req.filesystem.as_ref().ok_or("missing filesystem policy")?;
+        offline::prepare(
+            Path::new(&seed),
+            &root,
+            &home_path,
+            &policy.readonly_paths,
+            &cancel,
+        )?;
+    }
     #[cfg(windows)]
     {
         let probe = v1::probe(Some(&req)).map_err(|e| format!("MXC probe: {e}"))?;
         if probe.tier != Some("base-container") {
             return Err(probe
                 .error
-                .unwrap_or_else(|| "MXC requires native PSEC".into()));
+                .unwrap_or_else(|| "MXC requires native PSEC".into())
+                .into());
         }
     }
     if cancel.load(Ordering::Acquire) {
@@ -169,15 +167,16 @@ pub fn execute(
     let log = Arc::new(log);
     let mut readers = Vec::new();
     for (name, closer, stream) in streams {
-        let stream = stream.ok_or_else(|| format!("MXC missing {name}"))?;
+        let stream =
+            stream.ok_or_else(|| monitor::abort(&mut process, format!("MXC missing {name}")))?;
         let log = Arc::clone(&log);
         let reader = thread::Builder::new()
             .name(format!("orch-{name}"))
             .spawn(move || pump(stream, name, |s| log(s)))
-            .map_err(|e| format!("start {name} pump: {e}"))?;
+            .map_err(|e| monitor::abort(&mut process, format!("start {name} pump: {e}")))?;
         readers.push((closer, reader));
     }
-    let outcome = monitor(&mut process, started, timeout, &cancel);
+    let outcome = monitor::wait(&mut process, started, timeout, &cancel);
     // Descendants can hold a pipe after their parent exits. Bound the drain,
     // then close blocked reads via MXC rather than waiting forever on EOF.
     let draining = Instant::now();

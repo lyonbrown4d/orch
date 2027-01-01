@@ -44,14 +44,19 @@ struct Service {
     cwd: String,
     ports: Vec<String>,
     volumes: BTreeMap<String, String>,
+    external_volumes: BTreeSet<String>,
     read_only: BTreeSet<String>,
     network_mode: String,
+    additional_networks: Vec<String>,
+    labels: BTreeMap<String, String>,
     privileged: bool,
     cpu_millis: Option<u64>,
     memory_bytes: Option<u64>,
     resources: Option<String>,
     depends_on: Vec<String>,
     node: String,
+    candidates: Vec<String>,
+    health: orch_services::Health,
     host: String,
     path: String,
     port: u16,
@@ -75,8 +80,11 @@ impl ShortApp {
             let mut container = ContainerOptions {
                 read_only: service.read_only,
                 network_mode: service.network_mode,
+                additional_networks: service.additional_networks,
+                labels: service.labels,
                 privileged: service.privileged,
-                ..Default::default()
+                udp_ports: BTreeMap::new(),
+                host_ips: BTreeMap::new(),
             };
             let ports =
                 ports::parse(&service.ports, &mut container).map_err(|e| format!("{name}: {e}"))?;
@@ -114,6 +122,9 @@ impl ShortApp {
             workloads.push(Workload {
                 name,
                 spec,
+                external_volumes: service.external_volumes,
+                candidates: service.candidates,
+                health: service.health,
                 depends_on: service.depends_on,
                 node: if service.node.is_empty() {
                     self.defaults.node.clone()

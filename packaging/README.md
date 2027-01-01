@@ -16,4 +16,6 @@ Use a clean checkout with Git, rustup, the pinned Rust toolchain, Python 3 and a
 
 The Dockerfile builds a non-root control-plane image. Set distinct ORCH_TOKEN and ORCH_ADMIN_TOKEN secrets. Its non-loopback listener requires ORCH_TLS_CERT and ORCH_TLS_KEY pointing to mounted, readable PEM files. Mount persistent storage at /var/lib/orch writable by UID 10001 and publish the API to a trusted interface only. The image excludes container sockets and privileged sandbox setup.
 
-The release workflow assembles archives and checksums and creates a draft. Validate signatures and any additional platform distribution requirements before publication.
+The release workflow sets ORCH_BUILD_VERSION (tag without the initial v), ORCH_BUILD_COMMIT (full Git SHA) and ORCH_BUILD_DATE (UTC timestamp) once for all targets. It verifies the CLI and diagnostics against those values after extracting the archive and after installing each Linux package in a disposable container. To reproduce the metadata checks, set all three variables before compiling, leave them set and run `python packaging/smoke.py target/release --release`. For an archive with the book, use Python 3.13 and `python packaging/smoke.py --archive dist --release` with one matching archive in dist.
+
+The draft contains only six native archives, six Linux packages and SHA256SUMS. Other CI outputs, including the separate handbook and benchmark report, stay attached to the workflow run. Validate signatures and any additional platform distribution requirements before publication.

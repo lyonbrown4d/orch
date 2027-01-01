@@ -21,7 +21,8 @@ package() {
   mv "$stage/out/"*."$1" dist/
 }
 if [[ "${2:-gnu}" == "apk" ]]; then
-  docker build -f packaging/alpine.Dockerfile --output "type=local,dest=$stage" .
+  docker build -f packaging/alpine.Dockerfile --output "type=local,dest=$stage" \
+    --build-arg ORCH_BUILD_VERSION --build-arg ORCH_BUILD_COMMIT --build-arg ORCH_BUILD_DATE .
   docker run --rm -v "$stage:/work:ro" -w /work alpine:latest \
     sh -ec 'apk add --no-cache libgcc libssl3 libcrypto3 && ./orch-server --help >/dev/null && ./orch --help >/dev/null'
   package apk

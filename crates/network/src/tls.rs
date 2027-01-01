@@ -27,22 +27,21 @@ pub(super) struct Config {
     challenge: Option<Arc<ServerConfig>>,
 }
 
+#[allow(
+    deprecated,
+    reason = "use the same ring provider as rustls-acme, without post-quantum groups"
+)]
+pub(super) fn provider() -> Arc<tokio_rustls::rustls::crypto::CryptoProvider> {
+    Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
+}
+
 fn domains(value: &str) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for value in value.split(',') {
         let name = value.trim().to_ascii_lowercase();
-        if name.len() > 253
-            || !name.contains('.')
+        if !name.contains('.')
             || name.parse::<std::net::IpAddr>().is_ok()
-            || name.split('.').any(|label| {
-                label.is_empty()
-                    || label.len() > 63
-                    || label.starts_with('-')
-                    || label.ends_with('-')
-                    || !label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
+            || !super::listeners::valid_domain(&name)
         {
             return Err(invalid("ACME requires explicit DNS names"));
         }
@@ -59,7 +58,7 @@ fn domains(value: &str) -> io::Result<Vec<String>> {
 impl Config {
     pub(super) fn from_settings(
         tasks: &mut JoinSet<()>,
-        setting: Settings,
+        setting: Settings<'_>,
     ) -> io::Result<Option<Self>> {
         let cert = setting("ORCH_INGRESS_TLS_CERT")?;
         let key = setting("ORCH_INGRESS_TLS_KEY")?;
@@ -78,12 +77,7 @@ impl Config {
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(io::Error::other)?;
                     let key = PrivateKeyDer::from_pem_file(key).map_err(io::Error::other)?;
-                    #[allow(
-                        deprecated,
-                        reason = "use the same ring provider as rustls-acme, without post-quantum groups"
-                    )]
-                    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-                    let server = ServerConfig::builder_with_provider(Arc::new(provider))
+                    let server = ServerConfig::builder_with_provider(provider())
                         .with_safe_default_protocol_versions()
                         .map_err(io::Error::other)?
                         .with_no_client_auth()

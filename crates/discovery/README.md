@@ -22,11 +22,22 @@ independent clusters in one discovery group.
 ## Joining voters
 
 Automatic promotion is opt-in. The current Raft leader considers only alive
-candidates whose ID and Raft address both match the configured peer map. It
-attempts one promotion per reconciliation interval. Raft performs the actual
-membership change. This setting does not bootstrap a new cluster. Before
-manually removing a live voter, disable automatic promotion or take that
-candidate offline, or it may be promoted again.
+candidates whose ID and Raft address both match an approved peer. The
+initial peer map supplies static approvals. Administrators can also approve
+a new endpoint on the running cluster with the following command.
+
+```sh
+orch raft add-voter 4 --address 127.0.0.1:17454 --api-url http://127.0.0.1:17444 --authorize-only
+```
+
+Start the new controller without bootstrapping, with its own Raft socket and
+a seed. With `--gossip-auto-join` enabled the leader checks the approved
+address under the membership lock and attempts one promotion per interval.
+The API origin used for forwarding comes from the administrator. Discovery
+metadata cannot register a new route or change an existing one. When automatic
+promotion is disabled, run `orch raft add-voter 4` after the controller starts.
+Use `orch raft remove-voter 4` to revoke approval and remove any learner or
+voter. Further announcements cannot restore the approval.
 
 The group key authenticates the group, not each individual member. Keep each
 group within a single trust boundary. Rotate keys by reconfiguring all peers

@@ -1,13 +1,17 @@
 //! Durable leader-only control-plane store. Raft traffic uses its own authenticated
 //! listener. Put non-local peer addresses on an encrypted, isolated network.
 mod config;
+mod directory;
+mod membership;
 mod rpc;
+mod status;
 mod store;
+mod transaction;
 
 pub use config::Config;
+pub use directory::Admission;
 use openraft::{BasicNode, Raft, storage::Adaptor};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+pub use status::{MemberDetail, Status};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Cursor,
@@ -16,25 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::Mutex, time::timeout};
-
-#[derive(Clone, Serialize, Deserialize)]
-struct CompareExchange {
-    key: String,
-    expected: Option<[u8; 32]>,
-    value: String,
-}
-
-impl std::fmt::Debug for CompareExchange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompareExchange")
-            .field("value_bytes", &self.value.len())
-            .finish_non_exhaustive()
-    }
-}
-
-fn digest(value: &str) -> [u8; 32] {
-    Sha256::digest(value.as_bytes()).into()
-}
+use transaction::CompareExchange;
 
 openraft::declare_raft_types!(Types: D = CompareExchange, R = bool, SnapshotData = Cursor<Vec<u8>>);
 type Engine = Raft<Types>;
@@ -47,6 +33,7 @@ struct Inner {
     raft: Engine,
     store: store::Store,
     peers: BTreeMap<u64, SocketAddr>,
+    allow_remote: bool,
     server: Option<tokio::task::JoinHandle<()>>,
     membership: Mutex<()>,
 }
@@ -70,7 +57,14 @@ async fn bounded<T, E: std::fmt::Display>(
 
 impl Kv {
     pub async fn open(config: Config) -> Result<Self, String> {
+        Self::open_with_policy(config, true).await
+    }
+
+    pub async fn open_with_policy(config: Config, allow_remote: bool) -> Result<Self, String> {
         config.validate()?;
+        if !allow_remote && config.peers.values().any(|a| !a.ip().is_loopback()) {
+            return Err("remote Raft peers require --allow-remote".into());
+        }
         let id = config.id;
         let addr = config.peers.get(&id);
         let listener = match addr {
@@ -100,7 +94,12 @@ impl Kv {
         }
         .validate()
         .map_err(|e| e.to_string())?;
-        let network = rpc::Network::new(config.peers.clone(), config.token.clone())?;
+        let network = rpc::Network::new(
+            config.peers.clone(),
+            config.token.clone(),
+            store.clone(),
+            allow_remote,
+        )?;
         let raft = Engine::new(id, Arc::new(raft_config), network, logs, state)
             .await
             .map_err(|e| e.to_string())?;
@@ -110,6 +109,7 @@ impl Kv {
             raft,
             store,
             peers: config.peers,
+            allow_remote,
             server,
             membership: Mutex::new(()),
         }));
@@ -162,56 +162,6 @@ impl Kv {
     /// Stale read for local routing only. Never authorize writes from this view.
     pub async fn get_local(&self, key: &str) -> Result<Option<String>, String> {
         self.0.store.value(key.to_owned()).await
-    }
-    /// A timeout is indeterminate. Re-read the key before issuing another mutation.
-    pub async fn replace(
-        &self,
-        key: &str,
-        expected: Option<String>,
-        value: String,
-    ) -> Result<bool, String> {
-        if key.len() > 4096 || value.len() > 48 * 1024 * 1024 {
-            return Err("Raft key or value exceeds storage limit".into());
-        }
-        let cmd = CompareExchange {
-            key: key.to_owned(),
-            expected: expected.as_deref().map(digest),
-            value,
-        };
-        Ok(bounded(self.0.raft.client_write(cmd)).await?.data)
-    }
-    pub async fn add_voter(&self, id: u64) -> Result<(), String> {
-        let _guard = self.0.membership.lock().await;
-        let address = self
-            .0
-            .peers
-            .get(&id)
-            .ok_or("peer is not in the configured address book")?;
-        bounded(self.0.raft.ensure_linearizable()).await?;
-        let mut members = self.members();
-        if members.insert(id) {
-            bounded(
-                self.0
-                    .raft
-                    .add_learner(id, BasicNode::new(address.to_string()), true),
-            )
-            .await?;
-            bounded(self.0.raft.change_membership(members, false)).await?;
-        }
-        Ok(())
-    }
-    pub async fn remove_voter(&self, id: u64) -> Result<(), String> {
-        let _guard = self.0.membership.lock().await;
-        bounded(self.0.raft.ensure_linearizable()).await?;
-        let mut members = self.members();
-        if !members.remove(&id) {
-            return Err("not a current voter".into());
-        }
-        if members.is_empty() {
-            return Err("cannot remove last voter".into());
-        }
-        bounded(self.0.raft.change_membership(members, false)).await?;
-        Ok(())
     }
     pub async fn shutdown(&self) -> Result<(), String> {
         if let Some(server) = &self.0.server {

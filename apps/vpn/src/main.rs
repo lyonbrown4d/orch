@@ -1,4 +1,5 @@
 mod profile;
+mod routes;
 
 use clap::{Parser, Subcommand};
 use profile::Role;
@@ -9,7 +10,7 @@ use std::process::{Command, ExitCode};
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = option_env!("ORCH_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "Manage explicit split tunnels using system WireGuard"
 )]
 struct Args {
@@ -22,10 +23,16 @@ struct Args {
     action: Action,
 }
 
-#[derive(Subcommand, Clone, Copy, PartialEq, Eq)]
+#[derive(Subcommand, PartialEq, Eq)]
 enum Action {
     /// Show proposed routes without invoking WireGuard or revealing keys
     Plan,
+    /// Preview private workload routes missing from the workstation profile
+    Routes {
+        /// Control API on the gateway, using HTTPS outside loopback
+        #[arg(long, env = "ORCH_SERVER", default_value = "http://127.0.0.1:17443")]
+        server: String,
+    },
     /// Activate the requested profile and install its AllowedIPs routes
     Start,
     /// Show the running tunnel's handshake timestamps
@@ -71,7 +78,7 @@ fn check_permissions(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn wireguard(action: Action, path: &Path, name: &str) -> Result<Command, String> {
+fn wireguard(action: &Action, path: &Path, name: &str) -> Result<Command, String> {
     // Retain the Win32 path form for WireGuard's Windows service installer.
     let path = path.to_str().ok_or("invalid Windows profile path")?;
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
@@ -79,7 +86,7 @@ fn wireguard(action: Action, path: &Path, name: &str) -> Result<Command, String>
         return Err("expected a local absolute drive path".into());
     }
     let tools = Path::new(r"C:\Program Files\WireGuard");
-    let mut command = Command::new(tools.join(if action == Action::Status {
+    let mut command = Command::new(tools.join(if action == &Action::Status {
         "wg.exe"
     } else {
         "wireguard.exe"
@@ -88,19 +95,19 @@ fn wireguard(action: Action, path: &Path, name: &str) -> Result<Command, String>
         Action::Start => command.args(["/installtunnelservice", path]),
         Action::Stop => command.args(["/uninstalltunnelservice", name]),
         Action::Status => command.args(["show", name, "latest-handshakes"]),
-        Action::Plan => unreachable!(),
+        Action::Plan | Action::Routes { .. } => unreachable!(),
     };
     Ok(command)
 }
 
 #[cfg(unix)]
-fn wireguard(action: Action, path: &Path, name: &str) -> Result<Command, String> {
+fn wireguard(action: &Action, path: &Path, name: &str) -> Result<Command, String> {
     check_permissions(path)?;
     #[cfg(target_os = "macos")]
     let search = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     #[cfg(not(target_os = "macos"))]
     let search = "/usr/bin:/bin:/usr/sbin:/sbin";
-    let tool = if action == Action::Status {
+    let tool = if action == &Action::Status {
         "wg"
     } else {
         "wg-quick"
@@ -122,7 +129,7 @@ fn wireguard(action: Action, path: &Path, name: &str) -> Result<Command, String>
             let name = actual.trim();
             command.args(["show", name, "latest-handshakes"])
         }
-        Action::Plan => unreachable!(),
+        Action::Plan | Action::Routes { .. } => unreachable!(),
     };
     Ok(command)
 }
@@ -153,7 +160,15 @@ fn run(args: Args) -> Result<(), String> {
         );
         return Ok(());
     }
-    let output = wireguard(args.action, &path, name)?
+    if let Action::Routes { server } = &args.action {
+        if args.role != Role::Workstation {
+            return Err("route discovery requires --role workstation".into());
+        }
+        let hints = routes::fetch(server)?;
+        println!("{}", hints.preview(name, &plan)?);
+        return Ok(());
+    }
+    let output = wireguard(&args.action, &path, name)?
         .output()
         .map_err(|e| format!("launch WireGuard: {e}"))?;
     // WireGuard may echo bad configuration fields. Never relay raw diagnostics.

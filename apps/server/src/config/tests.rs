@@ -20,6 +20,33 @@ fn parse(args: &[&str], vars: &[(&str, &str)]) -> Result<Config> {
 }
 
 #[test]
+fn explicit_ingress_is_repeatable_and_respects_listener_guards() {
+    let env = [
+        ("ORCH_TOKEN", "client"),
+        ("ORCH_INGRESS_HTTPS", "127.0.0.1:8443,127.0.0.1:8444"),
+    ];
+    let cfg = parse(
+        &[
+            "--ingress-http",
+            "127.0.0.1:80",
+            "--ingress-http",
+            "127.0.0.1:81",
+            "--dns-zone",
+            "test.local",
+        ],
+        &env,
+    )
+    .unwrap();
+    assert_eq!(cfg.ingress_http.len(), 2);
+    assert_eq!(cfg.ingress_https.len(), 2);
+    assert_eq!(cfg.dns_zone, "test.local");
+    assert!(parse(&["--ingress-http", "0.0.0.0:80"], &env).is_err());
+    assert!(parse(&["--ingress-http", "127.0.0.1:8443"], &env).is_err());
+    assert!(parse(&["--ingress", "127.0.0.1:80"], &env).is_err());
+    assert!(parse(&["--dns-zone", "x..y"], &env).is_err());
+}
+
+#[test]
 fn cli_overrides_the_provider_map() {
     let cfg = parse(
         &["--provider", "process=disabled,docker=required"],

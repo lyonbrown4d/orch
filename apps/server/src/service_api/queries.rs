@@ -1,6 +1,10 @@
 //! Read-only service and workload endpoints.
 
-use super::{Reply, Shared, conflict, error, missing, unavailable};
+use super::{
+    Reply, Shared, conflict, error, missing,
+    namespace::{Namespace, ScopedView},
+    unavailable,
+};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -11,8 +15,17 @@ use orch_services::View;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) async fn list(State(s): State<Shared>) -> Reply<Vec<View>> {
-    s.engine.list().await.map(Json).map_err(unavailable)
+pub(super) async fn list(
+    State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
+) -> Reply<Vec<ScopedView>> {
+    let apps = s.engine.list().await.map_err(unavailable)?;
+    Ok(Json(
+        apps.into_iter()
+            .filter(|a| ns.contains(&a.name))
+            .map(ScopedView::from)
+            .collect(),
+    ))
 }
 
 #[derive(Default, Deserialize)]
@@ -25,9 +38,10 @@ pub(super) struct EventQuery {
 
 pub(super) async fn events(
     State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
     Query(q): Query<EventQuery>,
 ) -> Reply<Vec<Value>> {
-    let events = s.engine.events().await.map_err(unavailable)?;
+    let events = ns.rows(s.engine.events().await.map_err(unavailable)?);
     let filters = [("app", q.app), ("workload", q.workload), ("node", q.node)];
     Ok(Json(
         events
@@ -44,28 +58,42 @@ pub(super) async fn events(
     ))
 }
 
-pub(super) async fn describe(State(s): State<Shared>, Path(name): Path<String>) -> Reply<View> {
+pub(super) async fn describe(
+    State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
+    Path(name): Path<String>,
+) -> Reply<ScopedView> {
+    let name = ns.key(&name)?;
     s.engine
         .list()
         .await
         .map_err(unavailable)?
         .into_iter()
         .find(|v| v.name == name)
+        .map(ScopedView::from)
         .map(Json)
         .ok_or_else(missing)
 }
 
 pub(super) async fn revisions(
     State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
     Path(name): Path<String>,
 ) -> Reply<Vec<u64>> {
-    s.engine.revisions(&name).await.map(Json).map_err(conflict)
+    s.engine
+        .revisions(&ns.key(&name)?)
+        .await
+        .map(Json)
+        .map_err(conflict)
 }
 
-pub(super) async fn instances(State(s): State<Shared>) -> Reply<Vec<Value>> {
-    Ok(Json(instance_rows(
+pub(super) async fn instances(
+    State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
+) -> Reply<Vec<Value>> {
+    Ok(Json(ns.rows(instance_rows(
         s.engine.list().await.map_err(unavailable)?,
-    )))
+    ))))
 }
 
 fn instance_rows(views: Vec<View>) -> Vec<Value> {
@@ -85,9 +113,10 @@ fn instance_rows(views: Vec<View>) -> Vec<Value> {
 
 pub(super) async fn status(
     State(s): State<Shared>,
+    ns: Query<Namespace>,
     Path((app, name)): Path<(String, String)>,
 ) -> Reply<Value> {
-    let view = describe(State(s), Path(app)).await?.0;
+    let view = describe(State(s), ns, Path(app)).await?.0.app;
     view.workloads
         .iter()
         .find(|w| w.name == name)
@@ -95,12 +124,28 @@ pub(super) async fn status(
         .ok_or_else(missing)
 }
 
-pub(super) async fn volumes(State(s): State<Shared>) -> Reply<Vec<Value>> {
-    s.engine.volumes().await.map(Json).map_err(unavailable)
+pub(super) async fn volumes(
+    State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
+) -> Reply<Vec<Value>> {
+    Ok(Json(
+        ns.rows(s.engine.volumes().await.map_err(unavailable)?),
+    ))
 }
 
-pub(super) async fn routes_snapshot(State(s): State<Shared>) -> Json<Vec<Route>> {
-    Json(s.engine.routes())
+pub(super) async fn routes_snapshot(
+    State(s): State<Shared>,
+    Query(ns): Query<Namespace>,
+) -> Reply<Vec<Route>> {
+    match ns.0 {
+        Some(namespace) => s
+            .engine
+            .namespace_routes(&namespace)
+            .await
+            .map(Json)
+            .map_err(unavailable),
+        None => Ok(Json(s.engine.routes())),
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -112,12 +157,17 @@ pub(super) struct LogQuery {
 pub(super) async fn logs(
     State(s): State<Shared>,
     Path(app): Path<String>,
+    Query(ns): Query<Namespace>,
     Query(query): Query<LogQuery>,
 ) -> Reply<Value> {
+    let key = ns.key(&app)?;
     let workload = match query.workload.filter(|name| !name.is_empty()) {
         Some(name) => name,
         None => {
-            let view = describe(State(s.clone()), Path(app.clone())).await?.0;
+            let view = describe(State(s.clone()), Query(ns), Path(app))
+                .await?
+                .0
+                .app;
             if view.workloads.len() != 1 {
                 return Err(error(
                     StatusCode::BAD_REQUEST,
@@ -127,15 +177,16 @@ pub(super) async fn logs(
             view.workloads[0].name.clone()
         }
     };
-    read_logs(s, app, workload, query.tail).await
+    read_logs(s, key, workload, query.tail).await
 }
 
 pub(super) async fn workload_logs(
     State(s): State<Shared>,
     Path((app, name)): Path<(String, String)>,
+    Query(ns): Query<Namespace>,
     Query(query): Query<LogQuery>,
 ) -> Reply<Value> {
-    read_logs(s, app, name, query.tail).await
+    read_logs(s, ns.key(&app)?, name, query.tail).await
 }
 
 async fn read_logs(s: Shared, app: String, workload: String, tail: Option<usize>) -> Reply<Value> {

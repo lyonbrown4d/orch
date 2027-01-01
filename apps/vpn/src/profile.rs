@@ -17,6 +17,7 @@ pub struct Plan {
     pub address: Ipv4Net,
     pub routes: Vec<Ipv4Net>,
     pub peers: usize,
+    pub endpoint: Option<std::net::Ipv4Addr>,
 }
 
 type Fields<'a> = BTreeMap<&'a str, &'a str>;
@@ -139,6 +140,7 @@ pub fn parse(input: &str, role: Role) -> Result<Plan, String> {
             routes.push(net);
         }
     }
+    let mut workstation_endpoint = None;
     for peer in peers {
         if role == Role::Workstation || peer.contains_key("Endpoint") {
             let endpoint = peer
@@ -146,10 +148,16 @@ pub fn parse(input: &str, role: Role) -> Result<Plan, String> {
                 .and_then(|s| s.parse::<SocketAddr>().ok())
                 .filter(|e| e.port() != 0 && !e.ip().is_unspecified() && !e.ip().is_multicast())
                 .ok_or("expected Endpoint with literal IP and nonzero port")?;
-            if let SocketAddr::V4(v4) = endpoint
-                && (routes.iter().any(|n| n.contains(v4.ip())) || address.contains(v4.ip()))
-            {
-                return Err("endpoint conflicts with a tunnel route".into());
+            if let Some(ip) = match endpoint {
+                SocketAddr::V4(v4) => Some(*v4.ip()),
+                SocketAddr::V6(v6) => v6.ip().to_ipv4_mapped(),
+            } {
+                if routes.iter().any(|n| n.contains(&ip)) || address.contains(&ip) {
+                    return Err("endpoint conflicts with a tunnel route".into());
+                }
+                if role == Role::Workstation {
+                    workstation_endpoint = Some(ip);
+                }
             }
         }
     }
@@ -157,6 +165,7 @@ pub fn parse(input: &str, role: Role) -> Result<Plan, String> {
         address,
         routes,
         peers: peers.len(),
+        endpoint: workstation_endpoint,
     })
 }
 
@@ -178,13 +187,9 @@ mod tests {
         assert!(parse(&fixture(), Role::Workstation).is_err());
         let profile = fixture() + "Endpoint = 192.0.2.1:51820\n";
         assert!(parse(&profile, Role::Workstation).is_ok());
-        assert!(
-            parse(
-                &profile.replace("192.0.2.1", "10.98.0.2"),
-                Role::Workstation
-            )
-            .is_err()
-        );
+        for ip in ["10.98.0.2", "[::ffff:10.98.0.2]"] {
+            assert!(parse(&profile.replace("192.0.2.1", ip), Role::Workstation).is_err());
+        }
     }
 
     #[test]

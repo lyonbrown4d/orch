@@ -22,7 +22,9 @@ idempotent and does not compare specs.
 
 Host processes do not publish ports or receive container mounts. CPU and memory
 values are scheduler requests for process, windows-service, and firecracker.
-Set VM resource limits in the VM configuration. The OCI, CRI and systemd
+For Firecracker, reserve at least 1,000 millicores per vCPU and
+1,048,576 bytes per MiB of guest RAM. The worker verifies the VM JSON
+against those requests before launch. The OCI, CRI and systemd
 drivers also pass configured resources to their runtimes. Log retrieval
 is bounded to the last 1 MiB per stream. Provision log rotation for persistent
 host log files. Volume data remains on the worker. Reassigning an instance

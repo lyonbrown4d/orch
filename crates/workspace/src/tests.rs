@@ -62,6 +62,15 @@ fn id_binds_content_path_and_mode() {
 }
 
 #[test]
+fn byte_count_excludes_base64_padding_and_file_names() {
+    let temp = tempdir().unwrap();
+    for size in 0..=4 {
+        fs::write(temp.path().join(format!("file-{size}")), vec![0; size]).unwrap();
+    }
+    assert_eq!(capture(temp.path()).unwrap().byte_count(), 10);
+}
+
+#[test]
 fn plain_folder_roundtrip_and_explicit_artifacts() {
     let temp = tempdir().unwrap();
     let root = temp.path();

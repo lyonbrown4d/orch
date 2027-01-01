@@ -53,3 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: pwsh
         run: ./scripts/rust-smoke.ps1 -BinDir target/debug -Cluster
+      - name: Two native MXC workers on Seatbelt
+        if: runner.os == 'macOS'
+        shell: pwsh
+        run: ./scripts/rust-smoke.ps1 -BinDir target/debug -ComputeOnly -Native

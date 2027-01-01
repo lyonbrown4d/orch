@@ -2100,8 +2100,10 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sysinfo",
  "tempfile",
+ "tracing",
  "windows-service",
  "windows-sys 0.61.2",
 ]
@@ -2110,9 +2112,13 @@ dependencies = [
 name = "orch-executor"
 version = "0.1.0"
 dependencies = [
+ "cap-std",
  "dunce",
  "mxc-sdk",
+ "sha2 0.10.9",
  "tempfile",
+ "walkdir",
+ "winapi-util",
 ]
 
 [[package]]
@@ -2134,6 +2140,8 @@ dependencies = [
  "lsp-server",
  "orch-manifest",
  "serde_json",
+ "strsim",
+ "toml_parser",
 ]
 
 [[package]]
@@ -2167,7 +2175,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
+ "rcgen",
  "rustls-acme",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -2249,6 +2259,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "sysinfo",
  "tempfile",
  "tokio",
@@ -2261,7 +2272,9 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "ipnet",
+ "reqwest",
  "rustix",
+ "serde",
  "serde_json",
 ]
 
@@ -2269,14 +2282,17 @@ dependencies = [
 name = "orch-worker"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "orch-executor",
  "orch-model",
  "orch-workspace",
  "reqwest",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

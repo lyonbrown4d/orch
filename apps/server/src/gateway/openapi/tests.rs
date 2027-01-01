@@ -1,3 +1,5 @@
+mod contracts;
+
 use super::{docs, models, schema, spec};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -114,6 +116,8 @@ fn documented_fields_match_serialized_service_models() {
     let schemas = models();
     for (name, model) in [
         ("Workload", json!(orch_services::Workload::default())),
+        ("WorkloadHealth", json!(orch_services::Health::default())),
+        ("Probe", json!(orch_services::Probe::default())),
         ("Spec", json!(orch_drivers::Spec::default())),
         (
             "ContainerOptions",

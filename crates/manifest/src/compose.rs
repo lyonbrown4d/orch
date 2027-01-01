@@ -1,5 +1,12 @@
 //! Deliberately small Compose importer. Unknown options must not be dropped.
+mod deploy;
+mod networks;
+#[cfg(test)]
+mod tests;
+
 use super::{Service, ShortApp};
+use deploy::{Deploy, Labels};
+use networks::{Network, Networks};
 use orch_services::App;
 use serde::Deserialize;
 use serde_yaml::Value;
@@ -14,12 +21,16 @@ struct Compose {
     services: BTreeMap<String, ComposeService>,
     #[serde(default)]
     volumes: BTreeMap<String, Option<NamedVolume>>,
+    #[serde(default)]
+    networks: BTreeMap<String, Option<Network>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NamedVolume {
     name: Option<String>,
+    #[serde(default)]
+    external: bool,
 }
 
 #[derive(Deserialize)]
@@ -37,8 +48,13 @@ struct ComposeService {
     #[serde(default)]
     volumes: Vec<String>,
     environment: Option<Environment>,
-    cpus: Option<String>,
-    mem_limit: Option<String>,
+    cpus: Option<Value>,
+    mem_limit: Option<Value>,
+    #[serde(default)]
+    deploy: Deploy,
+    #[serde(default)]
+    labels: Labels,
+    networks: Option<Networks>,
     restart: Option<String>,
     #[serde(default)]
     privileged: bool,
@@ -51,7 +67,7 @@ impl Compose {
         project: &str,
         volumes: &BTreeMap<String, Option<NamedVolume>>,
         key: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         // Keep absolute paths on the target worker. A relative bind would
         // depend on where the client or controller happened to run.
         let bytes = key.as_bytes();
@@ -63,15 +79,18 @@ impl Compose {
             return Err("unexpected colon in volume source".into());
         }
         if key.starts_with('/') || key.starts_with(r"\\") || drive {
-            return Ok(key.to_owned());
+            return Ok((key.to_owned(), false));
         }
         let config = volumes.get(key).ok_or_else(|| {
             format!("declare volume {key:?} at the top level or use an absolute worker path")
         })?;
-        let source = config
-            .as_ref()
-            .and_then(|v| v.name.clone())
-            .unwrap_or_else(|| format!("{project}_{key}"));
+        let (source, external) = match config {
+            Some(NamedVolume {
+                name: Some(name), ..
+            }) => (name.clone(), true),
+            Some(NamedVolume { external: true, .. }) => (key.to_owned(), true),
+            _ => (format!("{project}_{key}"), false),
+        };
         if !source
             .as_bytes()
             .first()
@@ -82,7 +101,7 @@ impl Compose {
         {
             return Err("invalid named volume source".into());
         }
-        Ok(source)
+        Ok((source, external))
     }
 }
 
@@ -131,10 +150,23 @@ pub(super) fn import(doc: Value) -> Result<App, String> {
     let input: Compose = serde_yaml::from_value(doc).map_err(|e| format!("Compose: {e}"))?;
     let mut service = BTreeMap::new();
     for (name, item) in input.services {
+        let (network_mode, additional_networks) =
+            Networks::resolve(item.networks, item.network_mode, &input.networks)
+                .map_err(|e| format!("{name}: {e}"))?;
+        let labels = item
+            .labels
+            .merge(item.deploy.labels)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let (cpu_millis, memory_bytes) = item
+            .deploy
+            .resources
+            .resolve(item.cpus, item.mem_limit)
+            .map_err(|e| format!("{name}: {e}"))?;
         let (restart_policy, max_restarts) =
             restart_policy(item.restart.as_deref()).map_err(|e| format!("{name}: {e}"))?;
         let mut volumes = BTreeMap::new();
         let mut read_only = BTreeSet::new();
+        let mut external_volumes = BTreeSet::new();
         for mount in item.volumes {
             let pair = mount
                 .strip_suffix(":ro")
@@ -144,8 +176,11 @@ pub(super) fn import(doc: Value) -> Result<App, String> {
                 .rsplit_once(':')
                 .filter(|(_, target)| target.starts_with('/'))
                 .ok_or("expected SOURCE:/target with optional :ro or :rw")?;
-            let source = Compose::volume_source(&input.name, &input.volumes, key)
+            let (source, external) = Compose::volume_source(&input.name, &input.volumes, key)
                 .map_err(|e| format!("{name}: {e}"))?;
+            if external {
+                external_volumes.insert(source.clone());
+            }
             if mount.ends_with(":ro") {
                 read_only.insert(source.clone());
             }
@@ -166,15 +201,14 @@ pub(super) fn import(doc: Value) -> Result<App, String> {
                 ports: item.ports,
                 depends_on: item.depends_on,
                 cwd: item.working_dir,
-                cpu_millis: item.cpus.as_deref().map(super::quantity::cpu).transpose()?,
-                memory_bytes: item
-                    .mem_limit
-                    .as_deref()
-                    .map(super::quantity::memory)
-                    .transpose()?,
+                cpu_millis,
+                memory_bytes,
                 volumes,
+                external_volumes,
                 read_only,
-                network_mode: item.network_mode,
+                network_mode,
+                additional_networks,
+                labels,
                 privileged: item.privileged,
                 ..Default::default()
             },
@@ -186,78 +220,4 @@ pub(super) fn import(doc: Value) -> Result<App, String> {
         service,
     }
     .normalize()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn projects_named_volumes_and_environment() {
-        let source = r#"
-name: shop
-services:
-  db:
-    image: postgres:16
-    restart: "on-failure:3"
-    volumes: ["data:/db"]
-    environment: ["KEY=a=b"]
-volumes:
-  data:
-"#;
-        let app = import(serde_yaml::from_str(source).unwrap()).unwrap();
-        let spec = &app.workloads[0].spec;
-        assert_eq!(app.workloads[0].restart_policy, "on-failure");
-        assert_eq!(app.workloads[0].max_restarts, 3);
-        assert_eq!(spec.volumes["shop_data"], "/db");
-        assert_eq!(spec.env["KEY"], "a=b");
-    }
-
-    #[test]
-    fn maps_container_options_and_read_only_volume_names() {
-        let source = r#"
-name: shop
-services:
-  edge:
-    image: dns
-    network_mode: bridge
-    privileged: true
-    ports: ["127.0.0.1:5353:53", "127.0.0.1:5353:53/udp", "[::1]:8053:53/udp"]
-    volumes: ["cfg:/etc/config:ro", "/srv/assets:/assets:ro", "data:/var/db:rw"]
-volumes:
-  cfg:
-  data: {name: persistent}
-"#;
-        let app = import(serde_yaml::from_str(source).unwrap()).unwrap();
-        let spec = &app.workloads[0].spec;
-        assert_eq!(spec.container.network_mode, "bridge");
-        assert!(spec.container.privileged);
-        assert_eq!(spec.ports[&5353], 53);
-        assert_eq!(spec.container.host_ips[&5353], "127.0.0.1");
-        assert_eq!(spec.container.host_ips[&8053], "::1");
-        assert_eq!(spec.container.udp_ports[&5353], 53);
-        assert_eq!(spec.container.udp_ports[&8053], 53);
-        assert!(spec.container.read_only.contains("shop_cfg"));
-        assert!(spec.container.read_only.contains("/srv/assets"));
-        assert!(!spec.container.read_only.contains("persistent"));
-    }
-
-    #[test]
-    fn refuses_unsupported_compose_semantics() {
-        for line in [
-            "privileged: 'yes'",
-            "restart: unless-stopped",
-            "restart: on-failure:0",
-            "network_mode: service:other",
-            "ports: ['127.0.0.1:8080:80/sctp']",
-            "volumes: ['./relative:/web:ro']",
-            "volumes: ['/config:/web:shared']",
-            "volumes: ['/config:/web:/extra']",
-            "environment: [SECRET]",
-            "environment: ['IMAGE=${IMAGE}']",
-        ] {
-            let src = format!("name: app\nservices:\n  db:\n    image: db\n    {line}");
-            assert!(super::super::parse(std::path::Path::new("compose.yaml"), &src).is_err());
-        }
-    }
 }

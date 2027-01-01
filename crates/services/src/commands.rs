@@ -1,8 +1,10 @@
 //! Prepare and commit application revisions before invoking the reconciler.
 use crate::{App, Engine, View};
+use std::collections::BTreeSet;
 
 impl Engine {
-    pub async fn apply(&self, app: App) -> Result<View, String> {
+    pub async fn apply(&self, mut app: App) -> Result<View, String> {
+        crate::volume::normalize(&mut app)?;
         let name = app.name.clone();
         self.change(&name, "apply", Some(app), None).await
     }
@@ -68,70 +70,46 @@ impl Engine {
         if action == "stop" && record.state() == "stopped" && record.detached.is_empty() {
             return Ok(record.view());
         }
-        let enabled = !matches!(action, "stop" | "delete");
-        let nodes = if enabled {
-            self.place(&db, &app, action, target).await?
+        let selected = if action == "failover" {
+            let failed: BTreeSet<_> = app
+                .workloads
+                .iter()
+                .filter(|w| record.failed(&w.name))
+                .map(|w| w.name.clone())
+                .collect();
+            if failed.is_empty() {
+                return Err("no failed workloads to fail over".into());
+            }
+            Some(failed)
         } else {
-            record.nodes.clone()
+            None
         };
-        let updating = action == "apply" && record.state() == "running";
-        if enabled
-            && nodes == record.nodes
+        let nodes = if matches!(action, "stop" | "delete") {
+            record.nodes.clone()
+        } else {
+            self.place_many(&db, &app, action, target, selected.as_ref())
+                .await?
+        };
+        if nodes == record.nodes
             && record.state() == "running"
-            && matches!(action, "start" | "migrate" | "rebalance" | "failover")
+            && matches!(action, "start" | "migrate" | "rebalance")
         {
             return Ok(record.view());
         }
-        if record.enabled {
-            for w in record.app.ordered()?.into_iter().rev() {
-                if !enabled
-                    || action == "restart"
-                    || nodes.get(&w.name) != record.nodes.get(&w.name)
-                    || !app
-                        .workloads
-                        .iter()
-                        .any(|next| next.name == w.name && next.spec == w.spec)
-                {
-                    let old = (record.nodes[&w.name].clone(), w.clone());
-                    if action == "failover"
-                        && w.spec.volumes.is_empty()
-                        && w.kind != "stateful"
-                        && !record.addresses.contains_key(&w.name)
-                    {
-                        record.detached.push(old);
-                    } else if !record.retiring.contains(&old) {
-                        record.retiring.push(old);
-                    }
-                }
+        record.transition(app, nodes, action)?;
+        if let Some(selected) = &selected {
+            for workload in selected {
+                db.note(&record, action, Some(workload));
             }
+        } else {
+            record.errors.clear();
+            db.note(&record, action, None);
         }
-        record.retain_assignments(&app, &nodes, enabled && action != "restart");
-        if record.app != app {
-            record.pending_update = updating;
-            if record.revision > 0 {
-                if record.history.len() >= 10 {
-                    record.history.remove(0);
-                }
-                record.history.push((record.revision, record.app));
-            }
-            record.revision += 1;
-            record.app = app;
-        }
-        record.nodes = nodes;
-        record.enabled = enabled;
-        record.deleting = action == "delete";
-        if !enabled || action == "restart" {
-            record.pending_update = false;
-        }
-        if action == "start" {
-            record.retries.clear();
-            record.suspended.clear();
-            record.completed.clear();
-        }
-        record.errors.clear();
-        db.note(&record, action, None);
         db.insert(name.to_string(), record);
         self.save(&mut raw, &db).await?;
+        if let Some(selected) = &selected {
+            return self.drive_selected(name, &mut raw, &mut db, selected).await;
+        }
         self.drive(name, &mut raw, &mut db).await
     }
 }

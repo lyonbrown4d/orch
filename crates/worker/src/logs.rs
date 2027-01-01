@@ -5,7 +5,7 @@ const MAX_BUFFER: usize = 2 * 1024 * 1024;
 const MAX_LINES: usize = 8192;
 
 /// Keep unacknowledged lines so an interrupted POST retries exactly the same offsets.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Logs {
     pending: VecDeque<String>,
     bytes: usize,
@@ -56,6 +56,11 @@ impl Logs {
 
     pub fn empty(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    // The previous process may have uploaded several batches before crashing.
+    pub fn resume(&mut self, offset: usize) -> Result<(), String> {
+        self.acknowledge(offset, self.pending.len())
     }
 }
 

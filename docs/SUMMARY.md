@@ -11,6 +11,8 @@
 # 服务调度
 
 - [部署与运维](services.md)
+- [服务卷与停止状态](volumes.md)
+- [启动、就绪与存活探针](probes.md)
 - [清单与 Compose](manifests.md)
 - [七种运行时](drivers.md)
 - [DNS 与 Ingress](network.md)
@@ -18,7 +20,9 @@
 # Agent 计算
 
 - [快照、隔离与租约](compute.md)
+- [工具链与离线依赖](toolchains.md)
 - [多节点验证](distributed.md)
+- [多 Agent 验证基线](benchmarks.md)
 
 # 集群运维
 

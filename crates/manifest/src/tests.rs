@@ -2,6 +2,58 @@ use crate::{parse, parse_with};
 use std::{collections::BTreeMap, path::Path};
 
 #[test]
+fn short_form_preserves_node_order_and_phased_probes() {
+    let src = r#"
+name="demo"
+[service.web]
+image="web"
+labels={role="edge"}
+candidates=["node-b","node-a"]
+volumes={shared="/data"}
+external_volumes=["shared"]
+[service.web.health.startup]
+port=80
+[service.web.health.readiness]
+path="/ready"
+port=80
+interval_ms=1200
+timeout_ms=500
+retries=2
+start_period_ms=600
+[service.web.health.liveness]
+exec=["true"]
+"#;
+    let path = Path::new("demo.orch");
+    let app = parse(path, src).unwrap();
+    let w = &app.workloads[0];
+    assert_eq!(w.candidates, ["node-b", "node-a"]);
+    assert!(w.external_volumes.contains("shared"));
+    assert_eq!(w.spec.container.labels["role"], "edge");
+    assert_eq!(w.health.startup.as_ref().unwrap().port, 80);
+    let probe = w.health.readiness.as_ref().unwrap();
+    assert_eq!((probe.port, probe.path.as_str()), (80, "/ready"));
+    assert_eq!(
+        (
+            probe.interval_ms,
+            probe.timeout_ms,
+            probe.retries,
+            probe.start_period_ms
+        ),
+        (1200, 500, 2, 600)
+    );
+    assert_eq!(w.health.liveness.as_ref().unwrap().exec, ["true"]);
+    for extra in ["node='node-c'", "health_port=8080"] {
+        assert!(
+            parse(
+                path,
+                &src.replace("[service.web]", &format!("[service.web]\n{extra}"))
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn checked_in_examples_use_the_same_model() {
     let docs = [
         (

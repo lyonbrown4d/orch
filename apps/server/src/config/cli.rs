@@ -6,7 +6,7 @@ use std::{net::SocketAddr, path::PathBuf};
 #[derive(Parser, Serialize)]
 #[command(
     name = "orch-server",
-    version,
+    version = option_env!("ORCH_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "Run the orch control plane or an isolated compute worker"
 )]
 pub(super) struct Cli {
@@ -53,8 +53,18 @@ pub(super) struct Cli {
     toolchains: Option<Vec<String>>,
     #[arg(long)]
     dns: Option<SocketAddr>,
+    /// Authoritative DNS suffix for services and container search domains.
+    #[arg(long)]
+    dns_zone: Option<String>,
+    /// Single legacy listener. Use --ingress-http and --ingress-https for simultaneous protocols.
     #[arg(long)]
     ingress: Option<SocketAddr>,
+    /// Plain HTTP listeners, repeatable or comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    ingress_http: Option<Vec<SocketAddr>>,
+    /// TLS listeners, repeatable or comma-separated. Requires an ingress certificate and key.
+    #[arg(long, value_delimiter = ',')]
+    ingress_https: Option<Vec<SocketAddr>>,
     #[arg(long)]
     public_url: Option<String>,
     #[arg(long)]

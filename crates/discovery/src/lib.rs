@@ -1,4 +1,4 @@
-//! Advisory SWIM membership. Only the Raft leader can promote a preconfigured peer.
+//! Advisory SWIM membership. Only the Raft leader can promote an authorized peer.
 //! Discovery never bootstraps Raft, dispatches work or evicts a voter.
 mod packets;
 mod swim;
@@ -134,6 +134,7 @@ impl Discovery {
 
 async fn promote(kv: Kv, members: watch::Receiver<Vec<Member>>, mut stop: watch::Receiver<()>) {
     let mut tick = time::interval(Duration::from_secs(5));
+    let mut last_attempt = 0;
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -143,21 +144,35 @@ async fn promote(kv: Kv, members: watch::Receiver<Vec<Member>>, mut stop: watch:
         if kv.leader() != Some(kv.id()) {
             continue;
         }
+        let approved = match kv.approved_peers().await {
+            Ok(peers) => peers,
+            Err(error) => {
+                tracing::warn!(%error, "cannot check Raft admissions");
+                continue;
+            }
+        };
         let voters = kv.members();
-        let nodes = members.borrow().clone();
+        // A stalled learner should not starve every later candidate.
+        let mut nodes = members.borrow().clone();
+        nodes.sort_by_key(|m| (m.id <= last_attempt, m.id));
         for member in nodes {
             if member.id == kv.id() || voters.contains(&member.id) || member.health != Health::Alive
             {
                 continue;
             }
-            let Some(expected) = kv.peer_addr(member.id) else {
+            let Ok(address) = member.raft_addr.parse::<SocketAddr>() else {
                 continue;
             };
-            if member.raft_addr.parse::<SocketAddr>().ok() != Some(expected) {
+            if approved.get(&member.id) != Some(&address) {
                 continue;
             }
-            if let Err(error) = kv.add_voter(member.id).await {
-                tracing::warn!(node = member.id, %error, "gossip voter promotion failed");
+            last_attempt = member.id;
+            match kv.promote_discovered(member.id, address).await {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(node = member.id, %error, "gossip voter promotion failed")
+                }
             }
             // One membership change at a time. Never automatically remove any member.
             break;

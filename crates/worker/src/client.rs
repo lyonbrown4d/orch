@@ -70,6 +70,22 @@ impl Control {
         op: &str,
         body: &T,
     ) -> Result<R, String> {
+        self.exchange(op, body)
+            .await?
+            .ok_or_else(|| format!("worker {op}: stale attempt"))
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Only discard a report when the controller explicitly rejects its attempt.
+    /// A 409 can also mean a concurrent state change and must then be retried.
+    pub async fn exchange<T: Serialize, R: DeserializeOwned>(
+        &self,
+        op: &str,
+        body: &T,
+    ) -> Result<Option<R>, String> {
         let response = self
             .http
             .post(format!("{}/{op}", self.base))
@@ -79,12 +95,23 @@ impl Control {
             .send()
             .await
             .map_err(|e| format!("worker {op}: {e}"))?;
-        if !response.status().is_success() {
-            return Err(format!("worker {op}: {}", response.status()));
+        let status = response.status();
+        if !status.is_success() {
+            if matches!(status.as_u16(), 404 | 409)
+                && let Ok(body) = response.json::<serde_json::Value>().await
+                && matches!(
+                    (status.as_u16(), body["error"].as_str()),
+                    (409, Some("invalid attempt")) | (404, Some("not found"))
+                )
+            {
+                return Ok(None);
+            }
+            return Err(format!("worker {op}: {status}"));
         }
         response
-            .json()
+            .json::<R>()
             .await
+            .map(Some)
             .map_err(|e| format!("worker {op} response: {e}"))
     }
 }

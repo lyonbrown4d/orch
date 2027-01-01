@@ -3,7 +3,7 @@ use super::Config;
 use anyhow::{Result, ensure};
 use url::{Host, Url};
 
-fn check_url(value: &str) -> Result<()> {
+pub(crate) fn check_url(value: &str) -> Result<()> {
     let url = Url::parse(value)?;
     let local = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -55,6 +55,8 @@ impl Config {
                     && self.gossip.is_none()
                     && self.dns.is_none()
                     && self.ingress.is_none()
+                    && self.ingress_http.is_empty()
+                    && self.ingress_https.is_empty()
                     && self.service_peers.is_empty(),
                 "worker-only cannot serve control plane features"
             );
@@ -105,9 +107,22 @@ impl Config {
         {
             check_url(url)?;
         }
+        ensure!(
+            self.ingress.is_none()
+                || (self.ingress_http.is_empty() && self.ingress_https.is_empty()),
+            "use either ingress or the explicit ingress_http/ingress_https listeners"
+        );
+        let mut bindings = std::collections::HashSet::new();
+        for addr in self.ingress_http.iter().chain(&self.ingress_https) {
+            ensure!(
+                addr.port() == 0 || bindings.insert(addr),
+                "duplicate ingress listener {addr}"
+            );
+        }
         for addr in [Some(self.bind), self.dns, self.ingress, self.gossip]
             .into_iter()
             .flatten()
+            .chain(self.ingress_http.iter().chain(&self.ingress_https).copied())
         {
             ensure!(
                 self.allow_remote || addr.ip().is_loopback(),

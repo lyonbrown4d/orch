@@ -62,11 +62,9 @@ async fn main() -> Result<()> {
             .context("parse --raft JSON")?,
         None => orch_consensus::Config::single(cfg.data_dir.join("raft")),
     };
-    anyhow::ensure!(
-        cfg.allow_remote || store.peers.values().all(|addr| addr.ip().is_loopback()),
-        "remote Raft peers require --allow-remote"
-    );
-    let kv = Kv::open(store).await.map_err(anyhow::Error::msg)?;
+    let kv = Kv::open_with_policy(store, cfg.allow_remote)
+        .await
+        .map_err(anyhow::Error::msg)?;
     let discovery = if let Some(bind) = cfg.gossip {
         let d = orch_discovery::Config {
             bind,

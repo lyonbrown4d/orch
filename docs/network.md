@@ -10,7 +10,18 @@ orch-server --dns 127.0.0.1:5354 --ingress 127.0.0.1:8080
 
 DNS binds UDP and TCP on the same port. Service addresses use A and AAAA records with a five-second TTL. Duplicate IPs are removed. A query with no matching address family returns an empty answer. When the UDP answer would exceed the negotiated size the client should retry over TCP.
 
-The resolver gives priority to local service records. It never forwards names under `.orch`. No upstream is enabled by default. For a workstation or private network set these optional environment variables before starting the server.
+The default service zone is `orch`. Set `--dns-zone` or `ORCH_DNS_ZONE` to the same value on every service node. A zone consists of ASCII DNS labels and can be at most 155 bytes long, leaving room for the workload and app names. The server normalizes case and removes a trailing dot.
+
+```sh
+orch-server --dns 127.0.0.1:53 --dns-zone lab.example
+orch host-dns plan --zone lab.example --listen 127.0.0.1:53
+```
+
+The second command previews host resolver integration. Starting the server does not modify the host. With this zone the `web` workload in app `shop` resolves as `web.shop.lab.example`. Explicit ingress hostnames stay unchanged.
+
+To opt in for Docker, Podman or containerd, set `ORCH_CONTAINER_DNS` on the worker to a resolver IP reachable from containers on port 53. A loopback listener is suitable only for the host. New containers in `shop` search `shop.lab.example` followed by `lab.example`. Set `ORCH_CONTAINER_DNS_SEARCH` to a comma-separated list to replace the second part of that search order. Recreate existing containers after a zone change to refresh their resolver settings.
+
+The resolver prioritizes local service records and never forwards the configured zone or its subdomains. No upstream is enabled by default. For a workstation or private network set these optional environment variables before starting the server.
 
 | Variable | Value |
 | --- | --- |
@@ -27,7 +38,18 @@ The proxy streams HTTP/1.1 and supports WebSocket upgrades. Backend connections 
 
 ## Ingress TLS
 
-With no TLS settings, the ingress listener serves plaintext HTTP. Choose exactly one TLS configuration below to serve HTTPS instead on that same listener. It does not add a second plaintext port or automatically redirect requests. These settings apply to the service ingress only. They do not secure the management API or peer traffic.
+Use `--ingress-http` and `--ingress-https` together to serve both protocols. Repeat either option or pass comma-separated addresses. Each HTTPS listener requires one of the certificate configurations below. All listeners share the same route table and HTTPS listeners share a single certificate manager. HTTP requests are proxied directly without automatic redirects.
+
+```sh
+export ORCH_INGRESS_TLS_CERT=/etc/orch/shop-chain.pem
+export ORCH_INGRESS_TLS_KEY=/etc/orch/shop-key.pem
+orch-server --ingress-http 127.0.0.1:8080,127.0.0.1:8081 \
+  --ingress-https 127.0.0.1:8443
+```
+
+The equivalent environment variables are `ORCH_INGRESS_HTTP` and `ORCH_INGRESS_HTTPS`. The health endpoint reports `dns_zone`, `ingress_http` and `ingress_https` with the actual bound ports. Its `ingress` field gives the first HTTP address or the first HTTPS address when HTTP is disabled.
+
+For a single address, `--ingress` still selects HTTPS when TLS settings are present and HTTP otherwise. It cannot be combined with the explicit listener options. Ingress settings leave the management API and peer transport unchanged.
 
 **Existing certificate.** Set `ORCH_INGRESS_TLS_CERT` to a PEM chain file with the leaf certificate first and `ORCH_INGRESS_TLS_KEY` to its matching unencrypted PEM private key. Restrict key-file permissions to the service account. Restart after replacing the files. The management API uses its own `ORCH_TLS_CERT` and `ORCH_TLS_KEY` settings.
 

@@ -114,15 +114,23 @@ pub fn run(api: &Api, args: Run, json: bool) -> Result<i32> {
         artifacts: args.artifacts,
         key: args.key.unwrap_or_else(|| Uuid::new_v4().to_string()),
     };
-    let job: Job = send(api.request(Method::POST, &["jobs"])?.json(&request))
-        .with_context(|| format!("submission failed (retry key {})", request.key))?;
+    let body = serde_json::to_vec(&request)?;
+    let submit_body_bytes = body.len();
+    let job: Job = send(
+        api.request(Method::POST, &["jobs"])?
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body),
+    )
+    .with_context(|| format!("submission failed (retry key {})", request.key))?;
     ensure!(
         job.snapshot_id == request.snapshot.id,
         "server returned a different workspace snapshot"
     );
     if args.detach {
         if json {
-            print_json(&job)?;
+            let mut result = serde_json::to_value(&job)?;
+            result["submit_body_bytes"] = submit_body_bytes.into();
+            print_json(&result)?;
         } else {
             println!("{}", job.id);
         }

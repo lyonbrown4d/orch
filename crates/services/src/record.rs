@@ -1,4 +1,5 @@
 //! Persisted service intent and the externally visible state derived from it.
+mod transition;
 use crate::{App, Instance, Route, View, Workload, state::Retry, worker::Peer};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,6 +22,14 @@ pub(super) struct Record {
     pub(super) addresses: BTreeMap<String, String>,
     pub(super) errors: Vec<String>,
     pub(super) retiring: Vec<(String, Workload)>,
+    #[serde(default)]
+    pub(super) stop_errors: BTreeMap<String, String>,
+    /// Sources still serving traffic until their replacement gets its turn.
+    #[serde(default)]
+    pub(super) replacements: BTreeMap<String, (String, Workload)>,
+    /// Probe these instances without spending their restart budget.
+    #[serde(default)]
+    pub(super) not_ready: BTreeSet<String>,
     // A manual failover may proceed without a reachable source. Keep its
     // identity reserved until a later reconciliation confirms shutdown.
     #[serde(default)]
@@ -33,31 +42,18 @@ impl Record {
     pub(super) fn active(&self, name: &str) -> bool {
         self.enabled && !self.suspended.contains(name) && !self.completed.contains(name)
     }
-    // Keep the last observation of every unaffected instance while a sibling
-    // is being replaced. A changed assignment must pass readiness again.
-    pub(super) fn retain_assignments(
-        &mut self,
-        next: &App,
-        nodes: &BTreeMap<String, String>,
-        keep: bool,
-    ) {
-        let unchanged: BTreeSet<_> = next
-            .workloads
-            .iter()
-            .filter(|w| {
-                keep && self.nodes.get(&w.name) == nodes.get(&w.name)
-                    && self.app.workloads.contains(w)
-            })
-            .map(|w| w.name.as_str())
-            .collect();
-        self.addresses
-            .retain(|name, _| unchanged.contains(name.as_str()));
-        self.retries
-            .retain(|name, _| unchanged.contains(name.as_str()));
-        self.completed
-            .retain(|name| unchanged.contains(name.as_str()));
-        self.suspended
-            .retain(|name| unchanged.contains(name.as_str()));
+    pub(super) fn failed(&self, name: &str) -> bool {
+        self.active(name)
+            && !self.replacements.contains_key(name)
+            && !self.not_ready.contains(name)
+            && !self.addresses.contains_key(name)
+            && self.retries.get(name).is_some_and(|r| r.pending)
+    }
+    pub(super) fn serving<'a>(&'a self, next: &'a Workload) -> (&'a str, &'a Workload) {
+        match self.replacements.get(&next.name) {
+            Some((node, old)) => (node, old),
+            None => (&self.nodes[&next.name], next),
+        }
     }
     fn instance_state(&self, name: &str) -> &'static str {
         if self.retiring.iter().any(|(_, w)| w.name == name) {
@@ -68,6 +64,8 @@ impl Record {
             "completed"
         } else if self.addresses.contains_key(name) {
             "running"
+        } else if self.not_ready.contains(name) {
+            "not_ready"
         } else if self.retries.get(name).is_some_and(|r| r.pending) {
             "failed"
         } else {
@@ -81,6 +79,8 @@ impl Record {
             "deleting"
         } else if !self.retiring.is_empty() {
             "stopping"
+        } else if !self.replacements.is_empty() {
+            "updating"
         } else if !self.enabled || self.suspended.len() == self.app.workloads.len() {
             "stopped"
         } else if self.completed.len() == self.app.workloads.len() {
@@ -103,14 +103,17 @@ impl Record {
                 .app
                 .workloads
                 .iter()
-                .map(|w| Instance {
-                    name: w.name.clone(),
-                    state: self.instance_state(&w.name).into(),
-                    runtime: w.spec.runtime.clone(),
-                    node: self.nodes[&w.name].clone(),
-                    healthy: self.addresses.contains_key(&w.name),
-                    address: self.addresses.get(&w.name).cloned().unwrap_or_default(),
-                    restarts: self.retries.get(&w.name).map_or(0, |r| r.count),
+                .map(|next| {
+                    let (node, w) = self.serving(next);
+                    Instance {
+                        name: w.name.clone(),
+                        state: self.instance_state(&w.name).into(),
+                        runtime: w.spec.runtime.clone(),
+                        node: node.into(),
+                        healthy: self.addresses.contains_key(&w.name),
+                        address: self.addresses.get(&w.name).cloned().unwrap_or_default(),
+                        restarts: self.retries.get(&w.name).map_or(0, |r| r.count),
+                    }
                 })
                 .collect(),
         }
@@ -126,7 +129,7 @@ impl Record {
             .get(&w.name)?
             .parse::<std::net::IpAddr>()
             .ok()?;
-        let node = self.nodes.get(&w.name)?;
+        let (node, _) = self.serving(w);
         if node != local {
             let mut published = false;
             for (&port, &guest) in &w.spec.ports {
@@ -160,13 +163,19 @@ impl Record {
         }
         Some(SocketAddr::new(ip, w.port))
     }
-    pub(super) fn routes(&self, local: &str, peers: &BTreeMap<String, Peer>) -> Vec<Route> {
+    pub(super) fn routes(
+        &self,
+        local: &str,
+        peers: &BTreeMap<String, Peer>,
+        zone: &str,
+    ) -> Vec<Route> {
         let mut routes = Vec::new();
-        for w in &self.app.workloads {
+        for next in &self.app.workloads {
+            let (_, w) = self.serving(next);
             let socket = self.endpoint(w, local, peers);
             if let Some(socket) = socket {
                 routes.push((
-                    format!("{}.{}.orch", w.name, self.app.name),
+                    format!("{}.{}.{zone}", w.name, self.app.name),
                     String::new(),
                     vec![socket],
                 ));

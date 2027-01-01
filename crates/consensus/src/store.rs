@@ -1,7 +1,8 @@
 //! All Raft mutations are immediately durable redb transactions. Applied index,
 //! membership, and CAS results advance together. No DB work on Tokio's I/O pool.
+mod data;
 mod snapshots;
-use super::{Types, digest};
+use super::Types;
 use openraft::{
     BasicNode, Entry, EntryPayload, ErrorSubject, ErrorVerb, LogId, LogState, OptionalSend,
     RaftLogReader, RaftStorage, Snapshot, SnapshotMeta, StorageError, StoredMembership, Vote,
@@ -94,15 +95,6 @@ impl Store {
             Ok(outcome)
         })
         .await
-    }
-
-    pub(super) async fn value(&self, key: String) -> Result<Option<String>, String> {
-        self.run(ErrorVerb::Read, move |db| {
-            let values = db.begin_read()?.open_table(DATA)?;
-            Ok(values.get(key.as_str())?.map(|v| v.value().to_owned()))
-        })
-        .await
-        .map_err(|err| err.to_string())
     }
 }
 
@@ -224,15 +216,7 @@ impl RaftStorage<Types> for Store {
                         put(tx, "membership", &Membership::new(Some(id), m))?;
                         false
                     }
-                    EntryPayload::Normal(cmd) => {
-                        let current = values.get(cmd.key.as_str())?.map(|v| digest(v.value()));
-                        if current == cmd.expected {
-                            values.insert(cmd.key.as_str(), cmd.value.as_str())?;
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                    EntryPayload::Normal(cmd) => data::apply(&mut values, cmd)?,
                 };
                 put(tx, "applied", &id)?;
                 results.push(changed);

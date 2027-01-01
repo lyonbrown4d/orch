@@ -170,7 +170,7 @@ async fn proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Network;
+    use crate::Listeners;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -184,10 +184,13 @@ mod tests {
                 format!("{}:{}", uri.path_and_query().unwrap(), body)
             });
         let upstream = tokio::spawn(async move { axum::serve(backend, handler).await.unwrap() });
-        let net =
-            Network::bind_with_settings(None, Some("127.0.0.1:0".parse().unwrap()), |_| Ok(None))
-                .await
-                .unwrap();
+        let net = Listeners {
+            ingress: Some("127.0.0.1:0".parse().unwrap()),
+            ..Default::default()
+        }
+        .bind_with_settings(&|_| Ok(None))
+        .await
+        .unwrap();
         net.update(vec![("example".into(), "/app".into(), vec![endpoint])]);
         let mut stream = tokio::net::TcpStream::connect(net.ingress_addr.unwrap())
             .await

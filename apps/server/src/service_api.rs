@@ -2,8 +2,10 @@
 //! with the administrator credential, including the internal driver endpoint.
 
 mod diagnostics;
+mod namespace;
 mod operations;
 mod queries;
+mod vpn;
 
 use axum::{
     Json, Router,
@@ -13,7 +15,7 @@ use axum::{
 use diagnostics::{health, hostinfo, service_nodes};
 use operations::{action, apply, driver, remove, source, workload_action};
 use orch_consensus::Kv;
-use orch_network::Network;
+use orch_network::{Listeners, Network};
 use orch_services::Engine;
 use queries::{
     describe, events, instances, list, logs, revisions, routes_snapshot, status, volumes,
@@ -29,12 +31,16 @@ use std::{
 use tokio::sync::Mutex;
 
 pub struct Config {
+    pub compute_budget: Option<(u32, u64)>,
     pub dir: PathBuf,
     pub node_id: String,
     pub peers: Vec<(String, String)>,
     pub token: String,
     pub dns: Option<SocketAddr>,
     pub ingress: Option<SocketAddr>,
+    pub dns_zone: String,
+    pub ingress_http: Vec<SocketAddr>,
+    pub ingress_https: Vec<SocketAddr>,
 }
 
 struct Services {
@@ -64,16 +70,30 @@ fn missing() -> Failure {
 }
 
 pub async fn router(config: Config, kv: Kv) -> Result<Router, String> {
-    let engine = Engine::open(&config.dir, &config.node_id, kv.clone())?;
+    let dns_zone = orch_network::normalize_zone(&config.dns_zone)?;
+    let engine = Engine::open_with_dns_zone(
+        &config.dir,
+        &config.node_id,
+        kv.clone(),
+        config.compute_budget,
+        &dns_zone,
+    )?;
     for (id, url) in config.peers {
         if id != config.node_id {
             engine.add_peer(&id, &url, &config.token)?;
         }
     }
-    let network = Network::bind(config.dns, config.ingress)
-        .await
-        .map_err(|e| format!("bind service network listeners: {e}"))?;
-    tracing::info!(dns=?network.dns_addr, ingress=?network.ingress_addr, "service listeners ready");
+    let network = Listeners {
+        dns: config.dns,
+        dns_zone,
+        ingress: config.ingress,
+        ingress_http: config.ingress_http,
+        ingress_https: config.ingress_https,
+    }
+    .bind()
+    .await
+    .map_err(|e| format!("bind service network listeners: {e}"))?;
+    tracing::info!(dns=?network.dns_addr, zone=%network.dns_zone, http=?network.ingress_http, https=?network.ingress_https, "service listeners ready");
     let state = Arc::new(Services {
         engine,
         network,
@@ -99,6 +119,7 @@ pub async fn router(config: Config, kv: Kv) -> Result<Router, String> {
         .route("/api/v1/health", get(health))
         .route("/api/v1/volumes", get(volumes))
         .route("/api/v1/routes", get(routes_snapshot))
+        .route("/api/v1/orch-vpn/bootstrap", get(vpn::bootstrap))
         .route(
             "/api/v1/workloads/{app}/{workload}/{action}",
             post(workload_action),

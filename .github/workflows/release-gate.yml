@@ -9,6 +9,42 @@ permissions:
 jobs:
   validation:
     uses: ./.github/workflows/ci.yml
+  native:
+    # A disposable host with user namespaces, without adjusting host policy.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Prepare native workers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config cmake clang protobuf-compiler bubblewrap
+          python3 -m pip install "psutil>=5.9"
+          cargo fetch --locked
+          cargo build --locked --workspace --bins
+      - name: Two native MXC workers on Linux
+        shell: pwsh
+        run: ./scripts/rust-smoke.ps1 -BinDir target/debug -ComputeOnly -Native
+      - name: Project verification at multiple concurrency levels
+        run: |
+          python3 scripts/verify-compute.py --bin-dir target/debug
+          python3 scripts/benchmark.py --bin-dir target/debug --languages rust go node \
+            --concurrency 1 2 4 --output target/benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orch-benchmark
+          path: target/benchmark.json
+          if-no-files-found: error
   container:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -19,11 +55,15 @@ jobs:
           docker build -t orch:gate .
           docker run --rm orch:gate --help
           docker run --rm --entrypoint /usr/local/bin/orch orch:gate --help
-      - name: Check Docker service lifecycle on an isolated runner
+      - name: Prepare isolated container engines
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          docker pull alpine:3.21
+          podman pull docker.io/library/alpine:3.21
+      - name: Docker and Podman lifecycle with persistent storage
         shell: pwsh
         run: |
-          docker pull alpine:3.21
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bin = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "orch-gate")
           $id = docker create orch:gate
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -33,4 +73,8 @@ jobs:
           } finally {
             docker rm $id | Out-Null
           }
-          ./scripts/rust-smoke.ps1 -BinDir $bin.FullName -Docker
+          ./scripts/rust-smoke.ps1 -BinDir $bin.FullName -Docker -Podman -Image docker.io/library/alpine:3.21
+      - name: Three independent Docker engines and Raft voters
+        env:
+          ORCH_CI_ENVIRONMENT: ${{ runner.environment }}
+        run: bash scripts/smoke-dind.sh "$RUNNER_TEMP/orch-gate"

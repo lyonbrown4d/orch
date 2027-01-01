@@ -7,11 +7,13 @@ mod client;
 mod execution;
 mod lease;
 mod logs;
+mod recovery;
 
 use client::Control;
 use execution::failed;
 use lease::handle;
-use orch_model::{Ack, Lease, Node};
+use orch_model::{Lease, Node, Poll};
+use recovery::Outbox;
 use std::{
     fs,
     future::Future,
@@ -37,8 +39,16 @@ pub struct Config {
     pub toolchains: Vec<String>,
 }
 
-fn describe(config: &Config) -> Node {
-    let reason = orch_executor::available().err();
+async fn describe(config: &Config, root: PathBuf) -> Node {
+    let requested = config.toolchains.clone();
+    let preflight =
+        tokio::task::spawn_blocking(move || orch_executor::preflight(&root, &requested))
+            .await
+            .unwrap_or_else(|e| Err(format!("sandbox preflight failed: {e}")));
+    let (toolchains, reason) = match preflight {
+        Ok(tools) => (tools, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
     Node {
         id: config.node_id.clone(),
         os: match std::env::consts::OS {
@@ -56,7 +66,7 @@ fn describe(config: &Config) -> Node {
         memory_mb: config.memory_mb,
         sandbox: reason.is_none(),
         reason,
-        toolchains: config.toolchains.clone(),
+        toolchains,
     }
 }
 
@@ -77,9 +87,20 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
         return Err("worker requires node ID and positive CPU, memory and concurrency".into());
     }
     let control = Control::new(&config)?;
-    let node = describe(&config);
     fs::create_dir_all(config.root.join("attempts")).map_err(|e| format!("worker state: {e}"))?;
-    let root = fs::canonicalize(config.root).map_err(|e| format!("worker root: {e}"))?;
+    let root = fs::canonicalize(&config.root).map_err(|e| format!("worker root: {e}"))?;
+    let outbox = Arc::new(
+        Outbox::open(&root, control.base(), &config.node_id)
+            .map_err(|e| format!("opening worker outbox: {e}"))?,
+    );
+    let poll = Poll {
+        node: describe(&config, root.clone()).await,
+        session: uuid::Uuid::new_v4().to_string(),
+        concurrency: Some(config.concurrency),
+    };
+    let node = &poll.node;
+    let mut reporter = JoinSet::new();
+    reporter.spawn(outbox.clone().run(control.clone()));
     let mut tasks = JoinSet::<(u32, u64, Result<(), String>)>::new();
     let (mut cpu, mut memory) = (config.cpu, config.memory_mb);
     let stopping = Arc::new(AtomicBool::new(false));
@@ -90,6 +111,9 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
         tokio::select! {
             biased;
             _ = &mut shutdown => break,
+            Some(outcome) = reporter.join_next() => {
+                return Err(format!("worker result delivery stopped: {outcome:?}"));
+            }
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
                 let (cores, mb, outcome) = result.map_err(|e| format!("worker aborted: {e}"))?;
                 cpu += cores;
@@ -100,7 +124,7 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
                 // Do not cancel an in-flight acquisition when an older job finishes.
                 let reply: Result<Option<Lease>, _> = tokio::select! {
                     _ = &mut shutdown => break,
-                    reply = control.post("poll", &node) => reply,
+                    reply = control.post("poll", &poll) => reply,
                 };
                 match reply {
                     Ok(Some(lease)) => {
@@ -111,14 +135,18 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
                             || request.arch.as_ref().is_some_and(|arch| arch != &node.arch)
                             || !request.toolchains.iter().all(|label|node.toolchains.contains(label)) {
                             let rejected = failed(lease.id, lease.attempt, "worker cannot admit this request".into());
-                            let _ = control.post::<_, Ack>("finish", &rejected).await;
+                            // A duplicate lease may already be running on this host.
+                            if execution::claim(&root, &rejected.id, &rejected.attempt).is_ok() {
+                                outbox.complete(rejected, logs::Logs::default()).await?;
+                            }
                             continue;
                         }
                         cpu -= cores;
                         memory -= mb;
                         let (client, path, stop) = (control.clone(), root.clone(), stopping.clone());
+                        let reports = outbox.clone();
                         tasks.spawn(async move {
-                            (cores, mb, handle(client, &path, lease, stop).await)
+                            (cores, mb, handle(client, &path, lease, stop, reports).await)
                         });
                         next = Instant::now();
                     }
@@ -138,5 +166,8 @@ pub async fn run_until(config: Config, shutdown: impl Future<Output = ()>) -> Re
             eprintln!("{e}");
         }
     }
+    reporter.shutdown().await;
+    // Reports still on disk survive a bounded shutdown and resume on restart.
+    let _ = tokio::time::timeout(Duration::from_secs(8), outbox.flush(&control)).await;
     Ok(())
 }

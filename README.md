@@ -5,6 +5,8 @@ orch 用同一个 Rust 控制面调度两类工作负载。
 - **Services** 负责长期运行的服务，保存期望状态、部署版本和节点分配，提供健康检查、重启、回滚、迁移、服务发现和 HTTP 入口。
 - **Compute** 让开发者和 AI Agent 把当前工作目录交给匹配的 Worker 验证，取回日志、产物和退出码。提交端只需要 `orch`。执行端由 `orch-server` 直接调用 Microsoft MXC，不要求 Docker 或 Kubernetes。
 
+两类任务共用主机时，`--local-worker` 会从服务预算中预留 Compute 容量。首次验证真实项目请先检查[工具链与离线依赖](docs/toolchains.md)，再按[多 Agent 验证基线](docs/benchmarks.md)测量并发收益。升级前请查看[队列、应用名和卷的迁移说明](docs/migration.md)。
+
 仓库使用 Cargo workspace。四个入口是 `orch`、`orch-server`、`orch-lsp` 和 `orch-vpn`。发行与平台依赖见[安装指南](packaging/README.md)。Go 基线保存在提交 `c62c022`，新版本使用独立数据目录和新的清单、API 与共识存储格式。
 
 ## 使用手册

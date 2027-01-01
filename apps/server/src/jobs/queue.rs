@@ -1,194 +1,152 @@
-//! Queue transitions run on a private copy and are committed by store::update.
+//! The task record outlives its scheduling indexes. A reservation is safe to
+//! requeue only until the worker's first heartbeat authorizes execution.
 use crate::api::{Error, Result};
 use orch_model::{Job, Node, Status, Submit};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-const LEASE_MS: u64 = 30_000;
+pub(super) const LEASE_MS: u64 = 30_000;
+pub(super) const QUEUED: &str = "compute/queued/";
+pub(super) const ACTIVE: &str = "compute/leases/";
+pub(super) const HISTORY: &str = "compute/history/";
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-#[derive(Default, Serialize, Deserialize)]
-pub(super) struct Queue {
-    pub(super) jobs: Vec<Entry>,
-    nodes: BTreeMap<String, Seen>,
-}
-#[derive(Serialize, Deserialize)]
-struct Seen {
-    node: Node,
-    last: u64,
-}
 #[derive(Serialize, Deserialize)]
 pub(super) struct Entry {
-    pub(super) job: Job,
-    key: String,
-    digest: String,
+    pub job: Job,
+    pub key: String,
+    pub digest: String,
+    pub constraints: Constraints,
+    pub attempt: Option<String>,
+    pub generation: u64,
+    pub last: u64,
+    pub artifact: bool,
+    pub log_offset: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Constraints {
+    pub id: String,
+    cpu: u32,
+    memory_mb: u64,
     os: Option<String>,
     arch: Option<String>,
-    #[serde(default)]
     toolchains: Vec<String>,
-    attempt: Option<String>,
-    pub(super) last: u64,
-    pub(super) artifact: Option<String>,
 }
+
+impl Constraints {
+    pub fn fits(&self, node: &Node, cpu: u32, mem: u64) -> bool {
+        node.sandbox
+            && self
+                .toolchains
+                .iter()
+                .all(|label| node.toolchains.contains(label))
+            && self.os.as_ref().is_none_or(|v| v == &node.os)
+            && self.arch.as_ref().is_none_or(|v| v == &node.arch)
+            && self.cpu <= cpu
+            && self.memory_mb <= mem
+    }
+}
+
 impl Entry {
-    pub(super) fn end(&mut self, status: Status, err: Option<String>) {
-        self.job.error = err;
-        self.job.status = status;
-        self.job.finished_ms = Some(now());
-    }
-    pub(super) fn verify(&self, attempt: &str) -> Result<()> {
-        if self.attempt.as_deref() != Some(attempt) || attempt.is_empty() {
-            return Err(Error::conflict("invalid attempt"));
-        }
-        Ok(())
-    }
-}
-fn fits(e: &Entry, node: &Node, cpu: u32, mem: u64) -> bool {
-    e.job.status == Status::Queued
-        && node.sandbox
-        && e.toolchains
-            .iter()
-            .all(|label| node.toolchains.contains(label))
-        && e.os.as_ref().is_none_or(|v| v == &node.os)
-        && e.arch.as_ref().is_none_or(|v| v == &node.arch)
-        && e.job.cpu <= cpu
-        && e.job.memory_mb <= mem
-}
-impl Queue {
-    pub(super) fn entry(&self, id: &str) -> Result<&Entry> {
-        self.jobs
-            .iter()
-            .find(|e| e.job.id == id)
-            .ok_or_else(Error::missing)
-    }
-    pub(super) fn entry_mut(&mut self, id: &str) -> Result<&mut Entry> {
-        self.jobs
-            .iter_mut()
-            .find(|e| e.job.id == id)
-            .ok_or_else(Error::missing)
-    }
-    pub(super) fn expire(&mut self) -> bool {
-        let mut change = false;
-        let t = now();
-        for e in &mut self.jobs {
-            if e.job.status == Status::Running && t.saturating_sub(e.last) > LEASE_MS {
-                e.end(
-                    Status::Unknown,
-                    Some("lease expired; waiting for worker confirmation, not retrying".into()),
-                );
-                change = true;
-            }
-        }
-        change
-    }
-
-    pub(super) fn existing(&self, key: &str, digest: &str) -> Result<Option<Job>> {
-        let Some(e) = self.jobs.iter().find(|e| e.key == key) else {
-            return Ok(None);
-        };
-        if e.digest != digest {
-            return Err(Error::conflict(
-                "idempotency key already used with different input",
-            ));
-        }
-        Ok(Some(e.job.clone()))
-    }
-
-    pub(super) fn enqueue(&mut self, req: &Submit, id: &str, digest: &str) -> Result<Job> {
-        if let Some(job) = self.existing(&req.key, digest)? {
-            return Ok(job);
-        }
+    pub fn queued(req: &Submit, digest: String) -> Self {
+        let created_ms = now();
+        // Inverse milliseconds put the newest records first in a prefix scan.
+        // The random suffix breaks ties and makes the last ID a stable cursor.
+        let id = format!("{:016x}{}", !created_ms, Uuid::new_v4().simple());
         let job = Job {
-            id: id.to_owned(),
+            id: id.clone(),
             snapshot_id: req.snapshot.id.clone(),
+            snapshot_bytes: req.snapshot.byte_count(),
             argv: req.argv.clone(),
             status: Status::Queued,
             node: None,
             exit_code: None,
             error: None,
-            created_ms: now(),
+            created_ms,
+            started_ms: None,
             finished_ms: None,
             cancel_requested: false,
             cpu: req.cpu,
             memory_mb: req.memory_mb,
         };
-        self.jobs.push(Entry {
-            job: job.clone(),
-            digest: digest.to_owned(),
+        Self {
+            job,
+            digest,
             key: req.key.clone(),
-            os: req.os.clone(),
-            arch: req.arch.clone(),
-            toolchains: req.toolchains.clone(),
+            constraints: Constraints {
+                id,
+                cpu: req.cpu,
+                memory_mb: req.memory_mb,
+                os: req.os.clone(),
+                arch: req.arch.clone(),
+                toolchains: req.toolchains.clone(),
+            },
             attempt: None,
+            generation: 0,
             last: 0,
-            artifact: None,
-        });
-        Ok(job)
+            artifact: false,
+            log_offset: 0,
+        }
     }
 
-    pub(super) fn live_nodes(self) -> Vec<Node> {
-        self.nodes
-            .into_values()
-            .filter(|s| now().saturating_sub(s.last) < LEASE_MS)
-            .map(|s| s.node)
-            .collect()
+    pub fn pending_key(&self) -> String {
+        format!("{QUEUED}{:016x}/{}", self.job.created_ms, self.job.id)
     }
 
-    pub(super) fn renew(&mut self, id: &str, attempt: &str) -> Result<bool> {
-        let e = self.entry_mut(id)?;
-        e.verify(attempt)?;
-        if e.job.status != Status::Running {
-            return Ok(true);
-        }
-        e.last = now();
-        let cancel = e.job.cancel_requested;
-        let node = e.job.node.clone();
-        if let Some(seen) = node.and_then(|id| self.nodes.get_mut(&id)) {
-            seen.last = now();
-        }
-        Ok(cancel)
+    pub fn lease_key(&self) -> Option<String> {
+        matches!(self.job.status, Status::Reserved | Status::Running)
+            .then(|| format!("{ACTIVE}{:016x}/{}", self.last, self.job.id))
     }
 
-    pub(super) fn claim(&mut self, node: &Node) -> Option<(String, String, String)> {
-        if self
-            .nodes
-            .get(&node.id)
-            .is_none_or(|s| now().saturating_sub(s.last) > 5000)
-        {
-            self.nodes.insert(
-                node.id.clone(),
-                Seen {
-                    node: node.clone(),
-                    last: now(),
-                },
-            );
+    pub fn reserve(&mut self, node: &Node, generation: u64) -> String {
+        let attempt = format!("{generation}-{}", Uuid::new_v4().simple());
+        self.attempt = Some(attempt.clone());
+        self.generation = generation;
+        self.job.node = Some(node.id.clone());
+        self.job.status = Status::Reserved;
+        self.last = now();
+        attempt
+    }
+
+    pub fn end(&mut self, status: Status, err: Option<String>) {
+        self.job.error = err;
+        self.job.status = status;
+        self.job.finished_ms = Some(now());
+    }
+
+    pub fn verify(&self, attempt: &str) -> Result<()> {
+        if self.attempt.as_deref() != Some(attempt) || attempt.is_empty() {
+            return Err(Error::conflict("invalid attempt"));
         }
-        let mut cpu = node.cpu;
-        let mut mem = node.memory_mb;
-        for e in &self.jobs {
-            // A disconnected worker cancels after 20s. Keep the reservation through
-            // the 30s lease. Expiration never requeues a possibly executed command.
-            if e.job.status == Status::Running && e.job.node.as_ref() == Some(&node.id) {
-                cpu = cpu.saturating_sub(e.job.cpu);
-                mem = mem.saturating_sub(e.job.memory_mb);
+        Ok(())
+    }
+
+    pub fn expire(&mut self, time: u64) {
+        if time.saturating_sub(self.last) <= LEASE_MS {
+            return;
+        }
+        match self.job.status {
+            Status::Reserved => {
+                // No positive heartbeat response could have authorized execution.
+                self.job.status = Status::Queued;
+                self.job.node = None;
+                self.attempt = None;
+                self.generation = 0;
             }
+            Status::Running => {
+                self.job.status = Status::Unknown;
+                self.job.error =
+                    Some("lease expired; resources held until worker confirms termination".into());
+            }
+            _ => {}
         }
-        let e = self.jobs.iter_mut().find(|e| fits(e, node, cpu, mem))?;
-        let attempt = Uuid::new_v4().simple().to_string();
-        e.attempt = Some(attempt.clone());
-        e.job.node = Some(node.id.clone());
-        e.job.status = Status::Running;
-        e.last = now();
-        Some((e.job.id.clone(), attempt, e.digest.clone()))
     }
 }

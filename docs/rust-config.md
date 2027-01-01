@@ -36,11 +36,13 @@ environment variables and CLI flags in that order. For example,
 | `controller` | `ORCH_CONTROLLER` | Worker connection URL |
 | `worker_only` | `ORCH_WORKER_ONLY` | Run a compute worker without serving the control plane |
 | `local_worker` | `ORCH_LOCAL_WORKER` | Also run a worker on the controller |
-| `cpu` | `ORCH_CPU` | Worker CPU budget, default available parallelism |
-| `memory_mb` | `ORCH_MEMORY_MB` | Admission budget in MiB, default 2048 |
+| `cpu` | `ORCH_CPU` | CPU budget in cores. A dedicated Worker defaults to available parallelism. A local Worker defaults to half that number, rounded down with a minimum of one |
+| `memory_mb` | `ORCH_MEMORY_MB` | Budget in MiB. Defaults to 2048 on a dedicated Worker and the smaller of 2048 and half the host memory on a local Worker |
 | `concurrency` | `ORCH_CONCURRENCY` | Maximum simultaneous tasks, default 1 |
 | `toolchains` | `ORCH_TOOLCHAINS` | Worker toolchain labels, comma separated in the environment |
 | `dns`, `ingress` | `ORCH_DNS`, `ORCH_INGRESS` | Optional service listeners, each specified as IP and port |
+| `dns_zone` | `ORCH_DNS_ZONE` | Authoritative DNS suffix, default `orch`. Match the zone configured on hosts and service nodes |
+| `ingress_http`, `ingress_https` | `ORCH_INGRESS_HTTP`, `ORCH_INGRESS_HTTPS` | Listener lists for simultaneous HTTP and TLS. Use arrays in a file, comma-separated IP and port pairs in the environment, or repeated CLI flags. Omit `ingress` when using these |
 | `public_url` | `ORCH_PUBLIC_URL` | Advertised API URL |
 | `gossip`, `gossip_advertise` | `ORCH_GOSSIP`, `ORCH_GOSSIP_ADVERTISE` | Discovery listener and advertised address |
 | `seeds` | `ORCH_SEEDS` | Comma-separated IP and port pairs or repeated `--seed` flags |
@@ -65,6 +67,14 @@ non-loopback IP requires `--allow-remote`, a separate admin credential,
 and both `ORCH_TLS_CERT` and `ORCH_TLS_KEY` pointing to a PEM certificate
 chain and private key for the [API gateway](transport.md). For a private CA, configure
 `ORCH_CA_FILE` on the compute worker. Keep private keys outside workspaces.
+
+## Sharing capacity
+
+With `--local-worker`, the controller reserves the entire configured Compute
+budget before placing services. Set it explicitly if the host runs demanding
+services. Resource requests are admission limits. A separate Worker process
+on the same host needs its own reserved host allocation. See the
+[placement rules](services.md) and [offline dependencies](toolchains.md).
 
 ## Service runtime policies
 

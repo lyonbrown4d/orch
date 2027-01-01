@@ -28,6 +28,18 @@ pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -Cluster
 pwsh -NoProfile -File scripts/rust-smoke.ps1 -BinDir target/debug -ComputeOnly -Native
 ```
 
+## 发布前验收
+
+普通 CI 在 Linux、Windows 和 macOS 上检查临时服务和 Worker 协议。模拟 Worker 用同一会话轮询，验证首个心跳前任务处于 `reserved`，并覆盖日志重放、失败退出码与重启恢复。Linux 另跑三节点 Raft 测试，macOS 用 Seatbelt 跑两个真实 Worker。
+
+手动触发 GitHub Actions 的 **Rust release gate**，或推送发布标签时，还会执行以下检查。任一失败均阻止创建发布草稿。
+
+- Linux 主机使用 Bubblewrap 验证两个独立 Worker 的标签路由、快照和产物。随后执行 [多 Agent 验证基线](benchmarks.md)，按 1、2、4 路并发运行 Rust、Go 和 Node 样例。报告单独上传为 `orch-benchmark`，反映同机多进程环境。
+- 在独立构建机上用 Docker 和 Podman 创建有状态服务。写入卷后重建容器，确认容器 ID 变化、节点未变、数据可读，再删除测试应用和卷。
+- `scripts/smoke-dind.sh` 在 GitHub 托管的临时 Linux 主机上启动三个特权 DinD 容器。每个 Raft 节点只连自己的 Unix 套接字，内层引擎没有外网。检查三节点分布、集中迁移、重平衡、故障实例替换和健康实例保留，再验证本地卷拒绝跨节点迁移。不要在共享服务主机上运行该脚本。
+
+标签构建用同一份版本号、Git 提交和 UTC 构建日期编译各平台程序。工作流解压六个平台归档，并在对应架构的临时 Linux 容器内安装、验证和卸载 DEB、RPM、APK。验收会核对四个可执行文件的版本和服务诊断信息。发布草稿只包含六个归档、六个系统包和 `SHA256SUMS`，渲染后的手册位于每个归档的 `book/` 目录内。
+
 ## 本地构建手册
 
 安装 mdBook 0.5.4 和 Python 3 后，在仓库根目录执行以下命令。输出入口是 `target/book/index.html`。章节顺序在 `docs/SUMMARY.md` 中维护。示例、运行时与部署说明从仓库源文件引入。

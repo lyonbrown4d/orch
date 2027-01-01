@@ -31,6 +31,13 @@ async fn failover_tracks_disconnected_source_and_recovery_honors_budget() {
             enabled: true,
             nodes: BTreeMap::from([("web".into(), "disconnected".into())]),
             errors: vec!["failed".into()],
+            retries: BTreeMap::from([(
+                "web".into(),
+                crate::state::Retry {
+                    pending: true,
+                    ..Default::default()
+                },
+            )]),
             ..Default::default()
         },
     );

@@ -93,29 +93,24 @@ impl Api {
                 .path_segments_mut()
                 .map_err(|_| anyhow::anyhow!("invalid base URL"))?;
             path.pop_if_empty();
-            for (index, segment) in segments.iter().enumerate() {
+            for segment in segments {
                 ensure!(
                     !matches!(*segment, "" | "." | "..") && !segment.contains(['/', '\\']),
                     "invalid name or id"
                 );
-                // All app-specific endpoints put the app in the second segment,
-                // including workload actions, revision history, waits and logs.
-                if index == 1 && matches!(segments[0], "apps" | "workloads") {
-                    path.push(&self.namespace.app_name(segment)?);
-                } else {
-                    path.push(segment);
-                }
+                path.push(segment);
             }
         }
+        self.namespace.add_query(&mut url, segments);
         Ok(self.client.request(method, url))
     }
 
     pub fn list(&self, resource: &str) -> Result<Value> {
-        Ok(self.namespace.filter(resource, self.get(&[resource])?))
+        self.get(&[resource])
     }
 
     pub fn apply(&self, app: orch_manifest::App) -> Result<Value> {
-        let app = self.namespace.qualify(app)?;
+        let app = self.namespace.validate(app)?;
         send(self.request(Method::POST, &["apps"])?.json(&app))
     }
 
@@ -150,19 +145,22 @@ mod tests {
             namespace: Namespace::new(Some("ci".into())).unwrap(),
         };
         for (path, expected) in [
-            ("apps/db", "apps/db.ci"),
-            ("apps/db/logs", "apps/db.ci/logs"),
-            ("apps/db/revisions", "apps/db.ci/revisions"),
-            ("workloads/db/pg/restart", "workloads/db.ci/pg/restart"),
-            ("jobs/db/logs", "jobs/db/logs"),
-            ("health", "health"),
+            ("apps", Some("namespace=ci")),
+            ("apps/db", Some("namespace=ci")),
+            ("apps/db.ci/logs", Some("namespace=ci")),
+            ("apps/db/revisions", Some("namespace=ci")),
+            ("workloads/db/pg/restart", Some("namespace=ci")),
+            ("events", Some("namespace=ci")),
+            ("jobs/db/logs", None),
+            ("health", None),
         ] {
             let req = api
                 .request(Method::GET, &path.split('/').collect::<Vec<_>>())
                 .unwrap()
                 .build()
                 .unwrap();
-            assert_eq!(req.url().path(), format!("/api/v1/{expected}"));
+            assert_eq!(req.url().path(), format!("/api/v1/{path}"));
+            assert_eq!(req.url().query(), expected);
         }
     }
 

@@ -4,16 +4,19 @@ mod commands;
 mod lifecycle;
 mod model;
 mod placement;
+mod probes;
 mod reconcile;
 mod record;
 mod state;
 #[cfg(test)]
 mod tests;
+mod volume;
 mod worker;
 
 pub use model::{App, Instance, View, Workload};
 use orch_consensus::Kv;
 use orch_drivers::Driver;
+pub use probes::{Health, Probe};
 use record::Record;
 use state::Store;
 use std::{
@@ -33,10 +36,13 @@ pub type Route = (String, String, Vec<SocketAddr>);
 pub struct Engine(Arc<Inner>);
 struct Inner {
     kv: Kv,
+    compute_budget: Option<(u32, u64)>,
     node: String,
+    dns_zone: String,
     driver: Driver,
     changes: Mutex<()>,
     driver_locks: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
+    probes: probes::Registry,
     routes: RwLock<Vec<Route>>,
     peers: RwLock<BTreeMap<String, worker::Peer>>,
     http: reqwest::Client,
@@ -48,6 +54,28 @@ fn decode(raw: Option<&str>) -> Result<Store, String> {
 
 impl Engine {
     pub fn open(dir: &Path, node_id: &str, kv: Kv) -> Result<Self, String> {
+        Self::open_with_compute_budget(dir, node_id, kv, None)
+    }
+
+    /// Reserve the co-located compute worker's entire CPU (cores) and memory
+    /// (MiB) allowance, even when that worker has no active leases.
+    pub fn open_with_compute_budget(
+        dir: &Path,
+        node_id: &str,
+        kv: Kv,
+        compute_budget: Option<(u32, u64)>,
+    ) -> Result<Self, String> {
+        Self::open_with_dns_zone(dir, node_id, kv, compute_budget, "orch")
+    }
+
+    /// Use the controller's normalized service zone for records and containers.
+    pub fn open_with_dns_zone(
+        dir: &Path,
+        node_id: &str,
+        kv: Kv,
+        compute_budget: Option<(u32, u64)>,
+        dns_zone: &str,
+    ) -> Result<Self, String> {
         if !model::valid_name(node_id) {
             return Err("invalid local node name".into());
         }
@@ -67,11 +95,14 @@ impl Engine {
             }
         }
         Ok(Self(Arc::new(Inner {
-            driver: Driver::new(dir.join("services")),
+            driver: Driver::new(dir.join("services")).with_dns_zone(dns_zone),
+            dns_zone: dns_zone.to_owned(),
+            compute_budget,
             kv,
             node: node_id.into(),
             changes: Default::default(),
             driver_locks: Default::default(),
+            probes: Default::default(),
             routes: Default::default(),
             peers: Default::default(),
             http: http.build().map_err(|e| e.to_string())?,
@@ -90,7 +121,7 @@ impl Engine {
             .write()
             .map_err(|_| "route cache unavailable")? = db
             .values()
-            .flat_map(|r| r.routes(&self.0.node, &peers))
+            .flat_map(|r| r.routes(&self.0.node, &peers, &self.0.dns_zone))
             .collect();
         Ok(())
     }
@@ -129,22 +160,7 @@ impl Engine {
             .collect())
     }
     pub async fn volumes(&self) -> Result<Vec<serde_json::Value>, String> {
-        let mut out = Vec::new();
-        for (name, r) in self.read().await?.1.apps {
-            for w in &r.app.workloads {
-                let state = if r.addresses.contains_key(&w.name) {
-                    "bound"
-                } else if r.active(&w.name) {
-                    "pending"
-                } else {
-                    "released"
-                };
-                for (source, target) in &w.spec.volumes {
-                    out.push(serde_json::json!({"app":name,"workload":w.name,"node":r.nodes[&w.name],"source":source,"target":target,"state":state}));
-                }
-            }
-        }
-        Ok(out)
+        Ok(volume::bindings(&self.read().await?.1))
     }
     pub async fn logs(&self, name: &str, workload: &str, tail: usize) -> Result<String, String> {
         let (_, db) = self.read().await?;
@@ -155,9 +171,7 @@ impl Engine {
             .iter()
             .find(|w| w.name == workload)
             .ok_or("unknown workload")?;
-        Ok(self
-            .dispatch(&r.nodes[workload], "logs", name, w, tail)
-            .await?
-            .logs)
+        let (node, w) = r.serving(w);
+        Ok(self.dispatch(node, "logs", name, w, tail).await?.logs)
     }
 }

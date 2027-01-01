@@ -1,0 +1,10 @@
+[package]
+name = "orch-bench-decimal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+itoa = "=1.0.19"
+
+[workspace]

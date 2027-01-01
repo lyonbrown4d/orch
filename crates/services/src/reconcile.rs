@@ -1,5 +1,11 @@
 //! Reconcile committed service plans, including cleanup and automatic rollback.
-use crate::{Engine, KEY, Record, Store, View, state::now_ms};
+mod observe;
+#[cfg(test)]
+mod tests;
+
+use crate::{Engine, KEY, Record, Store, View};
+use observe::Progress;
+use std::collections::BTreeSet;
 
 impl Engine {
     pub async fn reconcile(&self) -> Result<(), String> {
@@ -27,48 +33,19 @@ impl Engine {
         raw: &mut Option<String>,
         db: &mut Store,
     ) -> Result<View, String> {
-        let view = self.drive_once(name, raw, db, None).await?;
-        let Some(r) = db.get(name) else {
+        let (view, failed) = self.advance(name, raw, db, None).await?;
+        let Some(failed) = failed else {
             return Ok(view);
         };
-        if !r.pending_update
-            || !r.retiring.is_empty()
-            || r.errors.is_empty()
-            || !r
-                .app
-                .workloads
-                .iter()
-                .any(|w| w.auto_rollback && r.active(&w.name) && !r.addresses.contains_key(&w.name))
-        {
-            return Ok(view);
-        }
-        let mut r = r.clone();
+        let mut r = db[name].clone();
         let prior = r.history.last().ok_or("no rollback revision")?.1.clone();
         let nodes = self.place(db, &prior, "rollback", None).await?;
-        for w in r.app.ordered()?.into_iter().rev() {
-            if !prior
-                .workloads
-                .iter()
-                .any(|prev| prev.name == w.name && prev.spec == w.spec)
-                || nodes.get(&w.name) != r.nodes.get(&w.name)
-            {
-                r.retiring.push((r.nodes[&w.name].clone(), w.clone()));
-            }
-        }
-        if r.history.len() >= 10 {
-            r.history.remove(0);
-        }
-        r.retain_assignments(&prior, &nodes, true);
-        r.history.push((r.revision, r.app));
-        r.revision += 1;
-        r.app = prior;
-        r.nodes = nodes;
+        r.transition(prior, nodes, "rollback")?;
         r.errors.clear();
-        r.pending_update = false;
-        db.note(&r, "auto_rollback", None);
+        db.note(&r, "auto_rollback", Some(&failed));
         db.insert(name.into(), r);
         self.save(raw, db).await?;
-        let restored = self.drive_once(name, raw, db, None).await?;
+        let (restored, _) = self.advance(name, raw, db, None).await?;
         if restored.state == "running" {
             return Err(format!(
                 "rollout failed, rolled back to revision {}: {}",
@@ -78,22 +55,38 @@ impl Engine {
         }
         Ok(restored)
     }
-    pub(super) async fn drive_once(
+
+    pub(super) async fn drive_selected(
         &self,
         name: &str,
         raw: &mut Option<String>,
         db: &mut Store,
-        only: Option<&str>,
+        selected: &BTreeSet<String>,
     ) -> Result<View, String> {
+        Ok(self.advance(name, raw, db, Some(selected)).await?.0)
+    }
+
+    async fn advance(
+        &self,
+        name: &str,
+        raw: &mut Option<String>,
+        db: &mut Store,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<(View, Option<String>), String> {
         let mut r = db[name].clone();
+        let retrying = only.is_none() && !r.errors.is_empty();
         if let Some(selected) = only {
-            r.errors
-                .retain(|error| error.split_whitespace().next() != Some(selected));
+            r.errors.retain(|error| {
+                !error
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|w| selected.contains(w))
+            });
         } else {
             r.errors.clear();
         }
         for (node, w) in std::mem::take(&mut r.detached) {
-            if only.is_some_and(|selected| selected != w.name) {
+            if only.is_some_and(|selected| !selected.contains(&w.name)) {
                 r.detached.push((node, w));
                 continue;
             }
@@ -108,149 +101,122 @@ impl Engine {
                 db.note_source(&r, "source_stopped", &node, &w);
             }
         }
-        // Record stop completion before attempting replacements. After a crash
-        // a pending stop is safe to retry, never against the new generation.
-        while let Some((node, w)) = r.retiring.first() {
-            self.confirm(raw).await?;
-            if let Err(e) = self.dispatch(node, "stop", name, w, 0).await {
-                r.errors.push(format!("stop {} on {node}: {e}", w.name));
-                break;
-            }
-            r.retiring.remove(0);
-            db.insert(name.into(), r.clone());
-            self.save(raw, db).await?;
-        }
+        self.stop_retiring(raw, db, &mut r).await?;
         if r.deleting && r.retiring.is_empty() && r.detached.is_empty() {
             db.note(&r, "deleted", None);
             db.remove(name);
             self.save(raw, db).await?;
-            return Ok(View {
-                state: "deleted".into(),
-                ..r.view()
-            });
+            return Ok((
+                View {
+                    state: "deleted".into(),
+                    ..r.view()
+                },
+                None,
+            ));
         }
+        let mut rollback = None;
         if r.enabled && r.retiring.is_empty() {
-            self.reconcile_workloads(name, raw, db, &mut r, only)
-                .await?;
-            if r.errors.is_empty() {
+            rollback = self.reconcile_workloads(raw, db, &mut r, only).await?;
+            if only.is_none() && r.errors.is_empty() && r.replacements.is_empty() {
                 r.pending_update = false;
             }
+        }
+        if retrying && rollback.is_none() && !r.errors.is_empty() {
+            self.refresh_sources(raw, &mut r).await?;
         }
         let view = r.view();
         db.insert(name.into(), r);
         self.save(raw, db).await?;
-        Ok(view)
+        Ok((view, rollback))
     }
 
-    async fn reconcile_workloads(
+    async fn stop_retiring(
         &self,
-        name: &str,
         raw: &mut Option<String>,
         db: &mut Store,
         r: &mut Record,
-        only: Option<&str>,
     ) -> Result<(), String> {
-        for w in r.app.ordered()? {
-            if only.is_some_and(|selected| selected != w.name) || !r.active(&w.name) {
-                continue;
-            }
-            let was_healthy = r.addresses.remove(&w.name).is_some();
-            if let Some(dep) = w
-                .depends_on
-                .iter()
-                .find(|d| !r.addresses.contains_key(*d) && !r.completed.contains(*d))
-            {
-                r.errors.push(format!("{} waiting for {dep}", w.name));
-                continue;
-            }
-            let node = &r.nodes[&w.name];
-            let mut retry = r.retries.get(&w.name).cloned().unwrap_or_default();
-            let mut op = if was_healthy || retry.pending {
-                "probe"
-            } else {
-                "ensure"
-            };
-            if op == "ensure" && w.effective_restart() != "always" {
-                // Persist the launch attempt before executing a one-shot
-                // job. Recovery must inspect its exit status first.
-                r.retries.entry(w.name.clone()).or_default().pending = true;
-                db.insert(name.into(), r.clone());
-                self.save(raw, db).await?;
-            }
+        // Record stop completion before starting a replacement. After a crash
+        // a pending stop is safe to retry, never against the new generation.
+        while let Some((node, w)) = r.retiring.first() {
             self.confirm(raw).await?;
-            let mut outcome = self.dispatch(node, op, name, w, 0).await;
-            // A missing worker is not evidence of a dead process. Probe
-            // first, even at the limit, so a returning healthy worker
-            // rejoins routes without burning a restart attempt.
-            if op == "probe"
-                && let Ok(probe) = &outcome
-                && let Some(reason) = &probe.unhealthy
-            {
-                if !retry.pending {
-                    db.note(r, "failed", Some(&w.name));
-                    retry.pending = true;
-                    retry.next_ms = now_ms().saturating_add(w.restart_delay_secs * 1000);
-                    r.retries.insert(w.name.clone(), retry.clone());
-                }
-                if w.effective_restart() == "never" {
-                    r.errors
-                        .push(format!("{} restart disabled: {reason}", w.name));
-                    continue;
-                }
-                if w.max_restarts > 0 && retry.count >= w.max_restarts {
-                    r.errors
-                        .push(format!("{} reached restart limit: {reason}", w.name));
-                    continue;
-                }
-                if now_ms() < retry.next_ms {
-                    r.errors
-                        .push(format!("{} waiting for restart delay: {reason}", w.name));
-                    continue;
-                }
-                db.note(r, "restarting", Some(&w.name));
-                retry.count = retry.count.saturating_add(1);
-                retry.next_ms = now_ms().saturating_add(w.restart_delay_secs * 1000);
-                r.retries.insert(w.name.clone(), retry.clone());
-                db.insert(name.into(), r.clone());
-                self.save(raw, db).await?;
-                self.confirm(raw).await?;
-                op = "recover";
-                outcome = self.dispatch(node, op, name, w, 0).await;
+            if let Err(e) = self.dispatch(node, "stop", &r.app.name, w, 0).await {
+                r.errors.push(format!("stop {} on {node}: {e}", w.name));
+                r.stop_errors.insert(w.name.clone(), e);
+                break;
             }
-            match outcome.and_then(|mut response| match response.unhealthy.take() {
-                Some(reason) => Err(reason),
-                None => Ok(response),
-            }) {
-                Ok(result) if result.completed => {
-                    r.completed.insert(w.name.clone());
-                    r.retries.entry(w.name.clone()).or_default().pending = false;
-                    db.note(r, "completed", Some(&w.name));
-                }
-                Ok(result) => {
-                    if !was_healthy || retry.pending {
-                        db.note(r, "running", Some(&w.name));
-                    }
-                    if let Some(s) = r.retries.get_mut(&w.name) {
-                        s.pending = false;
-                    }
-                    r.addresses.insert(w.name.clone(), result.address);
-                }
-                Err(e) => {
-                    if !retry.pending || op != "probe" {
-                        db.note(r, "failed", Some(&w.name));
-                    }
-                    let s = r.retries.entry(w.name.clone()).or_default();
-                    if !s.pending || op != "probe" {
-                        s.next_ms = now_ms().saturating_add(w.restart_delay_secs * 1000);
-                    }
-                    s.pending = true;
-                    r.errors.push(format!("{} on {node}: {e}", w.name));
-                }
-            }
+            r.stop_errors.remove(&w.name);
+            r.retiring.remove(0);
+            self.checkpoint(raw, db, r).await?;
         }
         Ok(())
     }
 
+    async fn reconcile_workloads(
+        &self,
+        raw: &mut Option<String>,
+        db: &mut Store,
+        r: &mut Record,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<Option<String>, String> {
+        let app = r.app.clone();
+        let rolling = only.is_none() && (r.pending_update || !r.replacements.is_empty());
+        for w in app.ordered()? {
+            if only.is_some_and(|scope| !scope.contains(&w.name)) || !r.active(&w.name) {
+                continue;
+            }
+            if let Some(dep) = w.depends_on.iter().find(|d| {
+                r.replacements.contains_key(*d)
+                    || (!r.addresses.contains_key(*d) && !r.completed.contains(*d))
+            }) {
+                r.errors.push(format!("{} waiting for {dep}", w.name));
+                if rolling {
+                    break;
+                }
+                r.addresses.remove(&w.name);
+                continue;
+            }
+            if let Some(source) = r.replacements.remove(&w.name) {
+                // Commit withdrawal and stop intent together. The old routes
+                // of later siblings stay published while this one is starting.
+                r.addresses.remove(&w.name);
+                r.retries.remove(&w.name);
+                r.not_ready.remove(&w.name);
+                r.retiring.push(source);
+                self.checkpoint(raw, db, r).await?;
+                self.stop_retiring(raw, db, r).await?;
+                if !r.retiring.is_empty() {
+                    break;
+                }
+            }
+            match self.observe(raw, db, r, w).await? {
+                Progress::Ready => {}
+                Progress::Failed
+                    if rolling
+                        && r.pending_update
+                        && w.auto_rollback
+                        && r.history
+                            .last()
+                            .is_some_and(|(_, prior)| !prior.workloads.contains(w)) =>
+                {
+                    return Ok(Some(w.name.clone()));
+                }
+                Progress::Waiting | Progress::Failed if rolling => break,
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    async fn checkpoint(
+        &self,
+        raw: &mut Option<String>,
+        db: &mut Store,
+        r: &Record,
+    ) -> Result<(), String> {
+        db.insert(r.app.name.clone(), r.clone());
+        self.save(raw, db).await
+    }
     // A long health check or a slow image pull can outlive a leadership term.
     // Recheck our view before issuing the next external mutation.
     async fn confirm(&self, expected: &Option<String>) -> Result<(), String> {

@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("version")
     parser.add_argument("--debug", action="store_true", help="Package a local debug build")
+    parser.add_argument("--output", type=Path, default=Path("dist"), help="Destination directory")
     parser.add_argument("--book", type=Path, help="Include the rendered mdBook directory")
     args = parser.parse_args()
     version = args.version
@@ -20,8 +21,8 @@ def main():
     machine = platform.machine().lower()
     arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[machine]
     system = platform.system().lower()
-    os.makedirs("dist", exist_ok=True)
-    base = f"dist/orch-{version}-{system}-{arch}"
+    args.output.mkdir(parents=True, exist_ok=True)
+    base = str(args.output / f"orch-{version}-{system}-{arch}")
     suffix = ".exe" if os.name == "nt" else ""
     release = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / ("debug" if args.debug else "release")
     if args.debug:
@@ -34,8 +35,18 @@ def main():
     chapters = re.findall(r"\]\(([a-z0-9-]+\.md)\)", summary)
     examples = Path("docs/examples.md").read_text(encoding="utf-8")
     inputs = re.findall(r"#include \.\./(examples/[a-z0-9.-]+)", examples)
+    fixtures = {
+        "rust": ["Cargo.toml", "Cargo.lock", "src/lib.rs", "src/value.rs"],
+        "node": ["test.js", "value.cjs"],
+        "go": ["go.mod", "value.go", "decimal_test.go"],
+    }
+    for language, sources in fixtures.items():
+        inputs.extend(f"examples/benchmarks/{language}/{name}" for name in [*sources, "expected.txt"])
     for item in ["book.toml", "docs/SUMMARY.md", "packaging/README.md", "ROADMAP.md",
                  "scripts/rust-smoke.ps1", "scripts/rust-smoke-http.ps1", "scripts/check-book.py",
+                 "scripts/smoke-dind.sh", "scripts/rust-smoke-containers.ps1",
+                 "scripts/benchmark.py", "scripts/verify-compute.py",
+                 *(f"scripts/bench/{name}.py" for name in ("__init__", "fixtures", "msvc", "processes")),
                  *(f"crates/{name}/README.md" for name in ("consensus", "drivers", "discovery", "observability")),
                  *(f"docs/{name}" for name in chapters), *inputs]:
         files.append((item, item))

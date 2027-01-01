@@ -13,10 +13,30 @@ env:
 jobs:
   gate:
     uses: ./.github/workflows/release-gate.yml
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      commit: ${{ steps.build.outputs.commit }}
+      date: ${{ steps.build.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || exit 2
+          {
+            echo "version=${GITHUB_REF_NAME#v}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
   binaries:
-    needs: gate
+    needs: [gate, metadata]
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
+      ORCH_BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+      ORCH_BUILD_COMMIT: ${{ needs.metadata.outputs.commit }}
+      ORCH_BUILD_DATE: ${{ needs.metadata.outputs.date }}
     strategy:
       fail-fast: false
       matrix:
@@ -42,22 +62,29 @@ jobs:
         with:
           name: orch-handbook
           path: target/book
-      - name: Check, then archive the native binaries
+      - name: Archive and check the extracted release
         shell: pwsh
         run: |
-          python packaging/smoke.py target/release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/archive.py "$env:GITHUB_REF_NAME" --book target/book
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/smoke.py --archive dist --release
       - name: Package DEB and RPM
         if: runner.os == 'Linux'
-        run: bash packaging/package.sh "$GITHUB_REF_NAME"
+        run: |
+          bash packaging/package.sh "$GITHUB_REF_NAME"
+          bash packaging/verify-install.sh deb
+          bash packaging/verify-install.sh rpm
       - uses: actions/upload-artifact@v4
         with:
-          name: orch-${{ matrix.image }}
+          name: orch-dist-${{ matrix.image }}
           path: dist/*
           if-no-files-found: error
   alpine:
-    needs: gate
+    needs: [gate, metadata]
+    env:
+      ORCH_BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+      ORCH_BUILD_COMMIT: ${{ needs.metadata.outputs.commit }}
+      ORCH_BUILD_DATE: ${{ needs.metadata.outputs.date }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 100
     strategy:
@@ -66,10 +93,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Package native Alpine artifacts
-        run: bash packaging/package.sh "$GITHUB_REF_NAME" apk
+        run: |
+          bash packaging/package.sh "$GITHUB_REF_NAME" apk
+          bash packaging/verify-install.sh apk
       - uses: actions/upload-artifact@v4
         with:
-          name: orch-musl-${{ matrix.image }}
+          name: orch-dist-musl-${{ matrix.image }}
           path: dist/*.apk
           if-no-files-found: error
   draft:
@@ -80,6 +109,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: orch-dist-*
           path: release
           merge-multiple: true
       - name: Verify archive coverage and create draft
@@ -87,16 +117,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=()
           for os in linux darwin windows; do
             for arch in amd64 arm64; do
               ext=tar.gz
               if [ "$os" = windows ]; then ext=zip; fi
-              test -s "orch-$GITHUB_REF_NAME-$os-$arch.$ext"
+              files+=("orch-$GITHUB_REF_NAME-$os-$arch.$ext")
             done
           done
           for ext in deb rpm apk; do
-            test "$(find . -name "*.$ext" | wc -l)" -eq 2
+            packages=(orch*."$ext")
+            test "${#packages[@]}" -eq 2
+            files+=("${packages[@]}")
           done
-          sha256sum -- * > SHA256SUMS
+          for file in "${files[@]}"; do
+            test -f "$file" && test -s "$file" || exit 1
+          done
+          sha256sum -- "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes ./*
+            --verify-tag --draft --generate-notes "${files[@]}" SHA256SUMS

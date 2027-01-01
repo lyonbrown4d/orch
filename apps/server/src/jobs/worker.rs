@@ -1,134 +1,147 @@
-//! Worker lease endpoints and the bounded, replay-safe output stream.
-use super::store::{read, update};
+//! Worker leases and replay-safe logs. The first successful renewal is the
+//! execution barrier. Late reports may finish an Unknown task, never restart it.
+use super::{
+    inputs, nodes,
+    queue::now,
+    store::{Transaction, update},
+};
 use crate::api::{Error, Result};
 use axum::{Json, extract::State};
 use orch_consensus::Kv;
-use orch_model::{Ack, Finish, Heartbeat, Lease, Node, Status};
+use orch_model::{Ack, Finish, Heartbeat, Lease, Poll, Status};
 use serde::{Deserialize, Serialize};
 
 const MAX_LOG: usize = 2 * 1024 * 1024;
 
 pub(super) async fn poll(
     State(kv): State<Kv>,
-    Json(node): Json<Node>,
+    Json(request): Json<Poll>,
 ) -> Result<Json<Option<Lease>>> {
+    let node = &request.node;
     if node.id.trim().is_empty()
         || node.id.len() > 128
+        || uuid::Uuid::parse_str(&request.session).is_err()
+        || request.concurrency == Some(0)
         || node.cpu == 0
         || node.memory_mb == 0
-        || serde_json::to_vec(&node)?.len() > 16384
+        || serde_json::to_vec(node)?.len() > 16384
     {
-        return Err(Error::bad("invalid worker capacity"));
+        return Err(Error::bad("invalid worker session or capacity"));
     }
-    let choice = update(&kv, |q| Ok(q.claim(&node))).await?;
-    let Some((id, attempt, digest)) = choice else {
+    let Some((id, attempt, digest)) = nodes::claim(&kv, &request).await? else {
         return Ok(Json(None));
     };
-    let input = kv
-        .get(&format!("compute/input/{digest}"))
-        .await?
-        .ok_or_else(Error::missing)?;
+    let submit = inputs::load(&kv, &digest).await?;
     Ok(Json(Some(Lease {
         id,
         attempt,
-        submit: serde_json::from_str(&input)?,
+        submit,
     })))
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Output {
-    offset: usize,
     lines: Vec<String>,
     bytes: usize,
 }
-async fn output(kv: &Kv, id: &str) -> Result<(Option<String>, Output)> {
-    let prev = kv.get(&format!("compute/log/{id}")).await?;
-    let log = prev
+
+async fn output(kv: &Kv, id: &str) -> Result<Output> {
+    Ok(kv
+        .get(&format!("compute/log/{id}"))
+        .await?
         .as_deref()
         .map(serde_json::from_str)
         .transpose()?
-        .unwrap_or_default();
-    Ok((prev, log))
+        .unwrap_or_default())
 }
 
 pub(super) async fn log_lines(kv: &Kv, id: &str) -> Result<Vec<String>> {
-    Ok(output(kv, id).await?.1.lines)
+    Ok(output(kv, id).await?.lines)
+}
+
+pub(super) async fn append_logs(kv: &Kv, id: &str, tx: &mut Transaction) -> Result<()> {
+    let key = format!("compute/log/{id}");
+    let mut out: Output = tx.get(kv, key.clone()).await?.unwrap_or_default();
+    for line in tx.logs.drain(..) {
+        if out.bytes < MAX_LOG {
+            out.bytes += line.len() + 1;
+            if out.bytes >= MAX_LOG {
+                out.lines.push("[output truncated]".into())
+            } else {
+                out.lines.push(line)
+            }
+        }
+    }
+    tx.put(key, &out)
 }
 
 pub(super) async fn heartbeat(State(kv): State<Kv>, Json(h): Json<Heartbeat>) -> Result<Json<Ack>> {
     if h.logs.len() > 65536 || h.logs.iter().map(String::len).sum::<usize>() > 256 * 1024 {
         return Err(Error::bad("log batch too large"));
     }
-    let cancel = update(&kv, |q| q.renew(&h.id, &h.attempt)).await?;
-    let (prev, mut out) = output(&kv, &h.id).await?;
-    if h.offset <= out.offset && h.offset.saturating_add(h.logs.len()) > out.offset {
-        for line in h.logs.into_iter().skip(out.offset - h.offset) {
-            out.offset += 1;
-            if out.bytes < MAX_LOG {
-                out.bytes += line.len() + 1;
-                if out.bytes >= MAX_LOG {
-                    out.lines.push("[output truncated]".into())
-                } else {
-                    out.lines.push(line)
-                }
-            }
+    update(&kv, &h.id, |e, tx| {
+        e.verify(&h.attempt)?;
+        if e.job.status == Status::Reserved {
+            e.job.started_ms = Some(now());
+            e.job.status = Status::Running;
         }
-        if !kv
-            .replace(
-                &format!("compute/log/{}", h.id),
-                prev,
-                serde_json::to_string(&out)?,
-            )
-            .await?
+        let running = e.job.status == Status::Running;
+        if running {
+            e.last = now();
+        }
+        // Keep the accepted offset with the job so an idle heartbeat or
+        // retransmission never needs to read the whole retained log.
+        if e.job.finished_ms.is_none()
+            && h.offset <= e.log_offset
+            && h.offset.saturating_add(h.logs.len()) > e.log_offset
         {
-            return Err(Error::conflict("log offset changed"));
+            tx.logs
+                .extend_from_slice(&h.logs[e.log_offset - h.offset..]);
+            e.log_offset += tx.logs.len();
         }
-    }
-    Ok(Json(Ack {
-        offset: out.offset,
-        cancel,
-    }))
+        Ok(Json(Ack {
+            offset: e.log_offset,
+            cancel: !running || e.job.cancel_requested,
+        }))
+    })
+    .await
 }
 
 pub(super) async fn finish(State(kv): State<Kv>, Json(f): Json<Finish>) -> Result<Json<Ack>> {
     if f.error.as_ref().is_some_and(|s| s.len() > 65536) {
         return Err(Error::bad("error message too long"));
     }
-    read(&kv).await?.1.entry(&f.id)?.verify(&f.attempt)?;
-    let output_id = if let Some(s) = f.artifacts {
-        orch_workspace::validate(&s).map_err(Error::bad)?;
-        kv.replace(
-            &format!("compute/artifacts/{}", s.id),
-            None,
-            serde_json::to_string(&s)?,
-        )
-        .await?;
-        Some(s.id)
-    } else {
-        None
-    };
-    update(&kv, |q| {
-        let e = q.entry_mut(&f.id)?;
+    if let Some(s) = &f.artifacts {
+        orch_workspace::validate(s).map_err(Error::bad)?;
+    }
+    let offset = update(&kv, &f.id, |e, tx| {
         e.verify(&f.attempt)?;
-        if matches!(e.job.status, Status::Running | Status::Unknown) {
-            e.job.exit_code = f.exit_code;
-            e.artifact = output_id.clone();
-            let status = if e.job.cancel_requested {
-                Status::Cancelled
-            } else if f.timed_out {
-                Status::TimedOut
-            } else if f.exit_code == Some(0) && f.error.is_none() {
-                Status::Succeeded
-            } else {
-                Status::Failed
-            };
-            e.end(status, f.error.clone());
+        if e.job.finished_ms.is_some() {
+            return Ok(e.log_offset);
         }
-        Ok(())
+        if e.job.status == Status::Reserved && (f.exit_code.is_some() || f.error.is_none()) {
+            return Err(Error::conflict("attempt was never authorized to execute"));
+        }
+        if let Some(s) = &f.artifacts {
+            tx.put(format!("compute/artifacts/{}", f.id), s)?;
+            e.artifact = true;
+        }
+        e.job.exit_code = f.exit_code;
+        let status = if e.job.cancel_requested {
+            Status::Cancelled
+        } else if f.timed_out {
+            Status::TimedOut
+        } else if f.exit_code == Some(0) && f.error.is_none() {
+            Status::Succeeded
+        } else {
+            Status::Failed
+        };
+        e.end(status, f.error.clone());
+        Ok(e.log_offset)
     })
     .await?;
     Ok(Json(Ack {
-        offset: output(&kv, &f.id).await?.1.offset,
+        offset,
         cancel: false,
     }))
 }

@@ -5,10 +5,10 @@ mod tests;
 mod transport;
 mod upstream;
 
-use super::{Shared, canon};
+use super::Shared;
 use hickory_proto::{
     op::{Message, ResponseCode},
-    rr::RecordType,
+    rr::{Name, RecordType},
 };
 use ipnet::IpNet;
 use records::{encode, local_reply};
@@ -24,6 +24,7 @@ use upstream::forward;
 
 pub(super) struct Resolver {
     table: Shared,
+    zone: Name,
     upstreams: Vec<SocketAddr>,
     clients: Vec<IpNet>,
 }
@@ -32,7 +33,8 @@ impl Resolver {
     pub(super) fn from_settings(
         table: Shared,
         local: SocketAddr,
-        setting: super::Settings,
+        zone: &str,
+        setting: super::Settings<'_>,
     ) -> io::Result<Arc<Self>> {
         let mut upstreams = Vec::new();
         for addr in setting("ORCH_DNS_UPSTREAMS")?
@@ -78,6 +80,7 @@ impl Resolver {
         }
         Ok(Arc::new(Self {
             table,
+            zone: Name::from_ascii(zone).map_err(|_| super::invalid("invalid DNS zone"))?,
             upstreams,
             clients,
         }))
@@ -90,8 +93,7 @@ impl Resolver {
             && (peer.is_loopback() || self.clients.iter().any(|n| n.contains(&peer)));
         if answer.metadata.response_code == ResponseCode::NXDomain {
             let query = &request.queries[0];
-            let name = canon(&query.name.to_ascii());
-            if name == "orch" || name.ends_with(".orch") {
+            if self.zone.zone_of(&query.name) {
                 answer.metadata.authoritative = true;
             } else if !self.upstreams.is_empty() {
                 if !allowed

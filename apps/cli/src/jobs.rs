@@ -18,8 +18,18 @@ use crate::{
     print_json,
 };
 
-pub fn list(api: &Api, json: bool) -> Result<()> {
-    let jobs: Vec<Job> = api.get(&["jobs"])?;
+#[derive(clap::Args, serde::Serialize)]
+pub struct Page {
+    /// Continue after the last job ID on the previous page.
+    #[arg(long)]
+    after: Option<String>,
+    /// Number of jobs, newest first.
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=500))]
+    limit: u16,
+}
+
+pub fn list(api: &Api, json: bool, page: Page) -> Result<()> {
+    let jobs: Vec<Job> = send(api.request(Method::GET, &["jobs"])?.query(&page))?;
     if json {
         return print_json(&jobs);
     }

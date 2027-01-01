@@ -1,5 +1,6 @@
 //! Peer discovery, capacity and transport for service worker requests.
 mod local;
+mod resources;
 use crate::{Engine, Workload, model::valid_name};
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, time::Duration};
@@ -20,10 +21,15 @@ pub struct DriverRequest {
 pub struct DriverResponse {
     pub(crate) cpu: u64,
     pub(crate) memory: u64,
+    pub(crate) available_cpu: u64,
+    pub(crate) available_memory: u64,
+    pub(crate) compute_cpu: u64,
+    pub(crate) compute_memory: u64,
     pub(crate) address: String,
     pub(crate) logs: String,
     pub(crate) runtimes: Vec<String>,
     pub(crate) unhealthy: Option<String>,
+    pub(crate) not_ready: Option<String>,
     pub(crate) completed: bool,
 }
 
@@ -64,7 +70,7 @@ impl Engine {
         }
         Ok(())
     }
-    pub async fn capacities(&self) -> Result<Vec<serde_json::Value>, String> {
+    pub(crate) fn service_hosts(&self) -> Result<Vec<(String, String)>, String> {
         let mut nodes = vec![(self.0.node.clone(), String::from("local"))];
         nodes.extend(
             self.0
@@ -74,19 +80,7 @@ impl Engine {
                 .iter()
                 .map(|(node, p)| (node.clone(), p.url.origin().ascii_serialization())),
         );
-        let mut out = Vec::with_capacity(nodes.len());
-        for (node, address) in nodes {
-            let result = self
-                .dispatch(&node, "capacity", "", &Workload::default(), 0)
-                .await;
-            let reachable = result.is_ok();
-            let info = result.unwrap_or_default();
-            out.push(
-                serde_json::json!({"node":node,"address":address,"reachable":reachable,
-                "cpu_millis":info.cpu,"memory_bytes":info.memory,"runtimes":info.runtimes}),
-            );
-        }
-        Ok(out)
+        Ok(nodes)
     }
     pub fn add_peer(&self, node: &str, url: &str, token: &str) -> Result<(), String> {
         let mut url = reqwest::Url::parse(url).map_err(|e| e.to_string())?;

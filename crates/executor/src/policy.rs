@@ -10,6 +10,16 @@ use std::{
     time::Duration,
 };
 
+// A dedicated Windows worker can opt into Win32k-dependent toolchains.
+// No job field can change this choice. Clipboard and input injection stay off.
+#[cfg(windows)]
+fn windows_policy(setting: Option<&std::ffi::OsStr>) -> mxc_sdk::v1::UiPolicy {
+    mxc_sdk::v1::UiPolicy {
+        disable: setting != Some(std::ffi::OsStr::new("1")),
+        ..Default::default()
+    }
+}
+
 pub(super) fn request(
     root: &Path,
     home: &Path,
@@ -42,10 +52,9 @@ pub(super) fn request(
         }
     }
     let working_directory = utf8(root)?;
+    let mut environment = super::offline::environment(home)?;
     let home = utf8(home)?;
-    let mut environment = ["HOME", "TMPDIR", "TEMP", "TMP"]
-        .map(|k| (k.to_string(), home.clone()))
-        .to_vec();
+    environment.extend(["HOME", "TMPDIR", "TEMP", "TMP"].map(|k| (k.to_string(), home.clone())));
     #[cfg(windows)]
     {
         let windows = env::var("SystemRoot").map_err(|_| "missing SystemRoot")?;
@@ -73,6 +82,10 @@ pub(super) fn request(
         working_directory: Some(working_directory.clone()),
         environment: Some(environment),
         inherit_default_environment: Some(false),
+        #[cfg(windows)]
+        ui: Some(windows_policy(
+            env::var_os("ORCH_WINDOWS_ALLOW_WIN32K").as_deref(),
+        )),
         timeout_ms: Some(millis),
         filesystem: Some(FilesystemPolicy {
             readwrite_paths: vec![working_directory, home],
@@ -98,6 +111,20 @@ pub(super) fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn win32k_is_worker_opt_in_only() {
+        assert!(windows_policy(None).disable);
+        assert!(windows_policy(Some("0".as_ref())).disable);
+        let enabled = windows_policy(Some("1".as_ref()));
+        assert!(!enabled.disable);
+        assert!(!enabled.allow_input_injection);
+        assert!(matches!(
+            enabled.clipboard,
+            mxc_sdk::v1::ClipboardPolicy::None
+        ));
+    }
 
     #[test]
     fn request_is_offline_and_separates_home_and_toolchain() {

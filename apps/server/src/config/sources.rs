@@ -47,7 +47,8 @@ fn from_env(key: &str, value: &str) -> Result<Value> {
             })
         }
         "cpu" | "memory_mb" | "concurrency" => Value::from(value.trim().parse::<u64>()?),
-        "toolchains" | "seeds" | "service_peers" | "controllers" | "providers" => {
+        "toolchains" | "seeds" | "service_peers" | "controllers" | "providers" | "ingress_http"
+        | "ingress_https" => {
             let entries = value
                 .split(',')
                 .map(str::trim)
@@ -114,8 +115,12 @@ pub(super) fn resolve(cli: Cli, env_vars: &BTreeMap<String, String>) -> Result<C
         };
         settings.insert(key, field);
     }
-    let cfg: Config =
+    if settings.get("local_worker").and_then(Value::as_bool) == Some(true) {
+        super::capacity::local_defaults(&mut settings)?;
+    }
+    let mut cfg: Config =
         serde_json::from_value(Value::Object(settings)).context("decode server configuration")?;
+    cfg.dns_zone = orch_network::normalize_zone(&cfg.dns_zone).map_err(anyhow::Error::msg)?;
     cfg.validate()?;
     Ok(cfg)
 }

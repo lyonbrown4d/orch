@@ -2,7 +2,10 @@
 //! A refresh never takes a listener offline or resets round-robin cursors.
 mod dns;
 mod ingress;
+mod listeners;
 mod tls;
+
+pub use listeners::{Listeners, normalize_zone};
 
 use arc_swap::ArcSwap;
 use std::{
@@ -14,16 +17,13 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use tokio::{
-    net::{TcpListener, UdpSocket},
-    task::JoinSet,
-};
+use tokio::task::JoinSet;
 
 /// Host name, path prefix and healthy backend addresses. An empty prefix
 /// publishes DNS only. A slash publishes HTTP at the root of the host.
 pub type Route = (String, String, Vec<SocketAddr>);
 type Shared = Arc<ArcSwap<Table>>;
-type Settings = fn(&str) -> io::Result<Option<String>>;
+type Settings<'a> = &'a (dyn Fn(&str) -> io::Result<Option<String>> + Sync);
 
 #[derive(Default)]
 struct Table {
@@ -109,45 +109,22 @@ pub struct Network {
     table: Shared,
     _tasks: JoinSet<()>,
     pub dns_addr: Option<SocketAddr>,
+    pub dns_zone: String,
     pub ingress_addr: Option<SocketAddr>,
+    pub ingress_http: Vec<SocketAddr>,
+    pub ingress_https: Vec<SocketAddr>,
 }
 
 impl Network {
     /// Bind TCP and UDP to the same DNS port, even for ephemeral port zero.
     pub async fn bind(dns: Option<SocketAddr>, ingress: Option<SocketAddr>) -> io::Result<Self> {
-        Self::bind_with_settings(dns, ingress, setting).await
-    }
-
-    async fn bind_with_settings(
-        dns: Option<SocketAddr>,
-        ingress: Option<SocketAddr>,
-        settings: Settings,
-    ) -> io::Result<Self> {
-        let table = Arc::new(ArcSwap::from_pointee(Table::default()));
-        let mut tasks = JoinSet::new();
-        let mut dns_addr = None;
-        let mut ingress_addr = None;
-        if let Some(addr) = dns {
-            let tcp = TcpListener::bind(addr).await?;
-            let local = tcp.local_addr()?;
-            let udp = UdpSocket::bind(local).await?;
-            dns_addr = Some(local);
-            let resolver = dns::Resolver::from_settings(table.clone(), local, settings)?;
-            tasks.spawn(dns::tcp(tcp, resolver.clone()));
-            tasks.spawn(dns::udp(udp, resolver));
+        Listeners {
+            dns,
+            ingress,
+            ..Default::default()
         }
-        if let Some(addr) = ingress {
-            let listener = TcpListener::bind(addr).await?;
-            ingress_addr = Some(listener.local_addr()?);
-            let tls = tls::Config::from_settings(&mut tasks, settings)?;
-            tasks.spawn(ingress::serve(listener, table.clone(), tls));
-        }
-        Ok(Self {
-            table,
-            _tasks: tasks,
-            dns_addr,
-            ingress_addr,
-        })
+        .bind()
+        .await
     }
 
     /// Replace the entire route set, removing stale DNS and HTTP records.

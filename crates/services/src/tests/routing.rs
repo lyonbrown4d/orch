@@ -13,13 +13,22 @@ fn no_backends_until_ready_and_no_secrets_in_status() {
     };
     assert_eq!(r.state(), "starting");
     assert_eq!(
-        r.routes("node", &BTreeMap::new()),
+        r.routes("node", &BTreeMap::new(), "orch"),
         vec![("demo.example".into(), "/".into(), vec![])]
     );
     r.addresses.insert("web".into(), "192.0.2.13".into());
     assert_eq!(r.state(), "running");
-    assert_eq!(r.routes("node", &BTreeMap::new())[0].0, "web.site.orch");
-    assert_eq!(r.routes("node", &BTreeMap::new())[1].2[0].port(), 80);
+    assert_eq!(
+        r.routes("node", &BTreeMap::new(), "orch")[0].0,
+        "web.site.orch"
+    );
+    let custom = r.routes("node", &BTreeMap::new(), "svc.internal");
+    assert_eq!(custom[0].0, "web.site.svc.internal");
+    assert_eq!(custom[1], r.routes("node", &BTreeMap::new(), "orch")[1]);
+    assert_eq!(
+        r.routes("node", &BTreeMap::new(), "orch")[1].2[0].port(),
+        80
+    );
     assert!(
         !serde_json::to_string(&r.view())
             .unwrap()
@@ -99,7 +108,7 @@ fn single_assignment_change_keeps_siblings_live_and_masks_unavailable_private_pa
         r.app = next;
         assert_eq!(r.addresses.len(), 1);
         assert_eq!(r.addresses["web"], "192.0.2.1");
-        let routes = r.routes("local", &BTreeMap::new());
+        let routes = r.routes("local", &BTreeMap::new(), "orch");
         assert_eq!(routes.len(), 3);
         assert_eq!(routes[0].0, "web.site.orch");
         assert_eq!(routes[1].1, "/");
@@ -108,7 +117,7 @@ fn single_assignment_change_keeps_siblings_live_and_masks_unavailable_private_pa
         r.retain_assignments(&app, &record.nodes, false);
         assert!(r.addresses.is_empty());
         assert!(
-            r.routes("local", &BTreeMap::new())
+            r.routes("local", &BTreeMap::new(), "orch")
                 .iter()
                 .all(|(_, _, pool)| pool.is_empty())
         );
@@ -127,14 +136,18 @@ fn explicit_bind_addresses_never_expose_remote_loopback() {
     let spec = &mut r.app.workloads[0].spec;
     spec.ports.insert(8000, 80);
     spec.container.host_ips.insert(8000, "127.0.0.1".into());
-    assert!(r.routes("gateway", &BTreeMap::new())[0].2.is_empty());
+    assert!(
+        r.routes("gateway", &BTreeMap::new(), "orch")[0]
+            .2
+            .is_empty()
+    );
     r.app.workloads[0]
         .spec
         .container
         .host_ips
         .insert(8000, "192.0.2.4".into());
-    let routes = r.routes("gateway", &BTreeMap::new());
+    let routes = r.routes("gateway", &BTreeMap::new(), "orch");
     assert_eq!(routes[1].2[0].to_string(), "192.0.2.4:8000");
-    let local = r.routes("remote", &BTreeMap::new());
+    let local = r.routes("remote", &BTreeMap::new(), "orch");
     assert_eq!(local[1].2[0].to_string(), "172.17.0.3:80");
 }

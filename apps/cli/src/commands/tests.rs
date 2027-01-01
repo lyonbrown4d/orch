@@ -2,6 +2,24 @@ use super::*;
 use clap::CommandFactory;
 
 #[test]
+fn require_explicit_termination_confirmation_and_bound_history_pages() {
+    let args = [
+        "orch",
+        "confirm-stopped",
+        "job",
+        "--node",
+        "a",
+        "--reason",
+        "retired",
+    ];
+    assert!(Cli::try_parse_from(args).is_err());
+    assert!(Cli::try_parse_from(args.into_iter().chain(["--confirmed"])).is_ok());
+    for command in ["orch jobs --limit 501", "orch get jobs --limit 0"] {
+        assert!(Cli::try_parse_from(command.split_whitespace()).is_err());
+    }
+}
+
+#[test]
 fn namespace_is_global() {
     for args in [
         "orch --namespace qa stack list",
@@ -16,6 +34,32 @@ fn namespace_is_global() {
 #[test]
 fn check_command_structure() {
     Cli::command().debug_assert();
+}
+
+#[test]
+fn approve_raft_peer_without_promoting() {
+    let cli = Cli::try_parse_from([
+        "orch",
+        "raft",
+        "add-voter",
+        "5",
+        "--address",
+        "127.0.0.1:17455",
+        "--api-url",
+        "http://127.0.0.1:17445",
+        "--authorize-only",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::Raft(Raft::AddVoter {
+            id: 5,
+            address: Some(_),
+            api_url: Some(_),
+            authorize_only: true,
+        })
+    ));
+    assert!(Cli::try_parse_from(["orch", "raft", "add-voter", "5", "--address", "bad"]).is_err());
 }
 
 #[test]
@@ -61,13 +105,15 @@ fn scoped_operations_preserve_workload_and_target() {
         "db",
         "--workload",
         "pg",
+        "--workload",
+        "proxy",
         "--to",
         "node-b",
     ])
     .unwrap();
     assert!(
         matches!(cli.command, Command::Stack(Stack::Action(Action::Migrate { scope, to }))
-            if scope.name == "db" && scope.workload.as_deref() == Some("pg") && to == "node-b")
+            if scope.name == "db" && scope.workload == ["pg", "proxy"] && to == "node-b")
     );
     for verb in ["delete", "rollback"] {
         assert!(Cli::try_parse_from(["orch", verb, "db", "--workload", "pg"]).is_err());

@@ -14,13 +14,18 @@ pub struct App {
 pub struct Workload {
     pub name: String,
     pub spec: Spec,
+    /// Named volume sources whose runtime names are supplied by the caller.
+    pub external_volumes: BTreeSet<String>,
     pub depends_on: Vec<String>,
     pub host: String,
     pub port: u16,
     pub path: String,
     pub node: String,
+    /// Nonempty lists restrict placement and break equal-score ties in order.
+    pub candidates: Vec<String>,
     pub health_port: u16,
     pub health_timeout_secs: u64,
+    pub health: crate::Health,
     pub auto_rollback: bool,
     pub restart_delay_secs: u64,
     /// Zero means unlimited retries.
@@ -71,6 +76,20 @@ impl App {
             if !w.node.is_empty() && !valid_name(&w.node) {
                 return Err(format!("invalid node for {}", w.name));
             }
+            let mut candidates = BTreeSet::new();
+            if w.candidates
+                .iter()
+                .any(|n| !valid_name(n) || !candidates.insert(n))
+                || (!w.node.is_empty() && !candidates.is_empty() && !candidates.contains(&w.node))
+            {
+                return Err(format!(
+                    "{}: invalid or duplicate candidates, or pinned node outside candidates",
+                    w.name
+                ));
+            }
+            w.health
+                .validate(w)
+                .map_err(|e| format!("{}: {e}", w.name))?;
             if w.health_timeout_secs > 300 {
                 return Err("health_timeout_secs cannot exceed 300".into());
             }
@@ -116,6 +135,7 @@ impl App {
                 return Err("HTTP route requires host, absolute path and port".into());
             }
             w.spec.validate().map_err(|e| format!("{}: {e}", w.name))?;
+            crate::volume::validate(w)?;
         }
         self.ordered()?;
         Ok(())

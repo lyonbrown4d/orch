@@ -10,7 +10,7 @@ use axum::{
 };
 use orch_consensus::Kv;
 use orch_discovery::Discovery;
-use serde::Deserialize;
+mod raft;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
@@ -106,6 +106,7 @@ async fn authorize(State(s): State<Shared>, req: Request, next: Next) -> Result<
         path,
         "/api/v1/hostinfo"
             | "/api/v1/worker/service"
+            | "/api/v1/orch-vpn/bootstrap"
             | "/api/v1/raft/status"
             | "/api/v1/raft/members"
             | "/api/v1/diagnostics"
@@ -117,11 +118,7 @@ async fn authorize(State(s): State<Shared>, req: Request, next: Next) -> Result<
         && let Some(id) = s.kv.leader()
         && id != s.kv.id()
     {
-        let base = s
-            .cfg
-            .controllers
-            .get(&id)
-            .ok_or_else(|| Error::from("no API URL for current leader".to_string()))?;
+        let base = raft::route(&s, id).await?;
         if req.headers().contains_key("x-orch-forwarded") {
             return Err(Error::from(
                 "leadership changed during forwarding".to_string(),
@@ -160,21 +157,6 @@ async fn authorize(State(s): State<Shared>, req: Request, next: Next) -> Result<
     }
     Ok(next.run(req).await)
 }
-async fn status(State(s): State<Shared>) -> Json<Value> {
-    Json(json!({"id":s.kv.id(),"leader":s.kv.leader(),"members":s.kv.members()}))
-}
-#[derive(Deserialize)]
-struct Voter {
-    id: u64,
-}
-async fn add(State(s): State<Shared>, Json(v): Json<Voter>) -> Result<Json<Value>> {
-    s.kv.add_voter(v.id).await?;
-    Ok(status(State(s)).await)
-}
-async fn remove(State(s): State<Shared>, Json(v): Json<Voter>) -> Result<Json<Value>> {
-    s.kv.remove_voter(v.id).await?;
-    Ok(status(State(s)).await)
-}
 async fn ready(State(s): State<Shared>, headers: axum::http::HeaderMap) -> Result<Json<Value>> {
     let id =
         s.kv.leader()
@@ -188,11 +170,7 @@ async fn ready(State(s): State<Shared>, headers: axum::http::HeaderMap) -> Resul
         if headers.contains_key("x-orch-forwarded") {
             return Err(Error::from("leadership changed".to_owned()));
         }
-        let url = s
-            .cfg
-            .controllers
-            .get(&id)
-            .ok_or_else(|| Error::from("missing leader route".to_owned()))?;
+        let url = raft::route(&s, id).await?;
         let response = s
             .client
             .get(format!("{}/api/ready", url.trim_end_matches('/')))
@@ -221,10 +199,14 @@ async fn runtimes() -> Json<Value> {
     list.push(json!({"runtime":"mxc","available":r.is_ok(),"reason":r.err(),"kind":"compute"}));
     Json(json!(list))
 }
-async fn diagnostics(State(s): State<Shared>) -> Json<Value> {
-    Json(
-        json!({"version":env!("CARGO_PKG_VERSION"),"node":s.cfg.node,"raft":status(State(s.clone())).await.0,"runtimes":runtimes().await.0,"gossip":gossip(State(s)).await.0}),
-    )
+async fn diagnostics(State(s): State<Shared>) -> Result<Json<Value>> {
+    Ok(Json(json!({
+        "version":option_env!("ORCH_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+        "commit":option_env!("ORCH_BUILD_COMMIT").unwrap_or("unknown"),
+        "date":option_env!("ORCH_BUILD_DATE").unwrap_or("unknown"),
+        "node":s.cfg.node, "raft":s.kv.status(false).await?,
+        "runtimes":runtimes().await.0,"gossip":gossip(State(s)).await.0
+    })))
 }
 pub async fn build(cfg: Config, kv: Kv, discovery: Option<Discovery>) -> anyhow::Result<Router> {
     let mut http = reqwest::Client::builder()
@@ -244,8 +226,12 @@ pub async fn build(cfg: Config, kv: Kv, discovery: Option<Discovery>) -> anyhow:
             node_id: cfg.node.clone(),
             peers: cfg.service_peers.clone().into_iter().collect(),
             token: admin(&cfg).to_owned(),
+            compute_budget: cfg.local_worker.then_some((cfg.cpu, cfg.memory_mb)),
             dns: cfg.dns,
+            dns_zone: cfg.dns_zone.clone(),
             ingress: cfg.ingress,
+            ingress_http: cfg.ingress_http.clone(),
+            ingress_https: cfg.ingress_https.clone(),
         },
         kv.clone(),
     )
@@ -262,10 +248,10 @@ pub async fn build(cfg: Config, kv: Kv, discovery: Option<Discovery>) -> anyhow:
         .route("/api/v1/ready", get(ready))
         .route("/api/health", get(|| async { Json(json!({"ok":true})) }))
         .route("/health", get(|| async { "ok" }))
-        .route("/api/v1/raft/status", get(status))
-        .route("/api/v1/raft/members", get(status))
-        .route("/api/v1/raft/add-voter", post(add))
-        .route("/api/v1/raft/remove-voter", post(remove))
+        .route("/api/v1/raft/status", get(raft::status))
+        .route("/api/v1/raft/members", get(raft::status))
+        .route("/api/v1/raft/add-voter", post(raft::add))
+        .route("/api/v1/raft/remove-voter", post(raft::remove))
         .route("/api/v1/gossip/members", get(gossip))
         .route("/api/v1/diagnostics", get(diagnostics))
         .route("/api/v1/runtimes", get(runtimes))

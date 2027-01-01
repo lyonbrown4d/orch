@@ -17,7 +17,7 @@ pub fn docs() -> Router {
         .into()
 }
 
-fn parameters(path: &str) -> Vec<Value> {
+fn parameters(method: &str, path: &str) -> Vec<Value> {
     let mut params = vec![];
     for name in path
         .split('/')
@@ -32,7 +32,25 @@ fn parameters(path: &str) -> Vec<Value> {
         };
         params.push(json!({"name":name,"in":"path","required":true,"schema":values}));
     }
-    if path == "/events" {
+    if matches!(
+        path.split('/').nth(1),
+        Some("apps" | "deploy" | "workloads" | "assignments" | "events" | "routes" | "volumes")
+    ) {
+        params.push(json!({
+            "name":"namespace","in":"query",
+            "description":"Service namespace. Omit for all namespaces on lists, or the default namespace on individual operations. The complete app key is limited to 48 characters.",
+            "schema":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]*$","maxLength":46}
+        }));
+    }
+    if path == "/jobs" && method == "get" {
+        params.push(json!({
+            "name":"after","in":"query","schema":{"type":"string","pattern":"^[a-f0-9]{48}$"},
+            "description":"Use the last job ID from the previous page to continue in reverse creation order."
+        }));
+        params.push(json!({"name":"limit","in":"query","schema":{
+            "type":"integer","minimum":1,"maximum":500,"default":100
+        }}));
+    } else if path == "/events" {
         for name in ["app", "workload", "node"] {
             params.push(json!({"name":name,"in":"query","schema":schema("string")}));
         }
@@ -54,11 +72,12 @@ fn spec() -> Value {
         let key = format!("/api/v1{path}");
         let op = &mut paths[key][method];
         *op = json!({"summary":summary,"tags":[role],"security":[{(role):[]}],
-                     "parameters":parameters(path),
+                     "parameters":parameters(method,path),
                      "responses":{"200":{"description":"Success","content":{"application/json":{"schema":schema(output)}}},
                        "default":{"description":"Invalid request, unauthorized, conflict or unavailable"}}});
         if !input.is_empty() {
-            op["requestBody"] = json!({"required":input!="Operation","content":{"application/json":{"schema":schema(input)}}});
+            let required = !matches!(input, "Operation" | "WorkloadOperation");
+            op["requestBody"] = json!({"required":required,"content":{"application/json":{"schema":schema(input)}}});
         }
     }
     for path in ["/api/ready", "/api/v1/ready"] {
@@ -76,6 +95,7 @@ fn spec() -> Value {
     paths["/metrics"] = json!({"get":{"tags":["Admin"],"security":[{"Admin":[]}],
         "responses":{"200":{"description":"Prometheus metrics","content":{"text/plain":{"schema":{"type":"string"}}}}}}});
     let bearer = json!({"type":"http","scheme":"bearer"});
-    json!({"openapi":"3.1.0","info":{"title":"orch","version":env!("CARGO_PKG_VERSION")},
+    let version = option_env!("ORCH_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    json!({"openapi":"3.1.0","info":{"title":"orch","version":version},
         "paths":paths,"components":{"securitySchemes":{"Admin":bearer,"Worker":bearer,"Compute":bearer},"schemas":models()}})
 }

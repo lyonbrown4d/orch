@@ -1,0 +1,68 @@
+use super::Operation;
+
+pub(super) const CLUSTER: &[Operation] = &[
+    (
+        "get",
+        "/orch-vpn/bootstrap",
+        "Admin",
+        "Preview private WireGuard routes for the service DNS zone",
+        "",
+        "VpnBootstrap",
+    ),
+    (
+        "get",
+        "/diagnostics",
+        "Compute",
+        "Read server diagnostics",
+        "",
+        "Diagnostics",
+    ),
+    (
+        "get",
+        "/runtimes",
+        "Compute",
+        "Detect runtime availability",
+        "",
+        "[]Runtime",
+    ),
+    (
+        "get",
+        "/gossip/members",
+        "Admin",
+        "List discovered peers",
+        "",
+        "[]Member",
+    ),
+    (
+        "get",
+        "/raft/status",
+        "Admin",
+        "Read consensus status",
+        "",
+        "Raft",
+    ),
+    (
+        "get",
+        "/raft/members",
+        "Admin",
+        "Read consensus members",
+        "",
+        "Raft",
+    ),
+    (
+        "post",
+        "/raft/add-voter",
+        "Admin",
+        "Authorize a node or admit a voter",
+        "AddVoter",
+        "Raft",
+    ),
+    (
+        "post",
+        "/raft/remove-voter",
+        "Admin",
+        "Remove a voter",
+        "RemoveVoter",
+        "Raft",
+    ),
+];

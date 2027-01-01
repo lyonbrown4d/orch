@@ -1,4 +1,4 @@
-use super::{Engine, Types};
+use super::{Engine, Types, directory, store::Store};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -87,12 +87,19 @@ pub(super) fn listen(
 
 pub(super) struct Network {
     client: reqwest::Client,
+    store: Store,
+    allow_remote: bool,
     peers: BTreeMap<u64, SocketAddr>,
     token: Arc<str>,
 }
 
 impl Network {
-    pub fn new(peers: BTreeMap<u64, SocketAddr>, token: String) -> Result<Self, String> {
+    pub fn new(
+        peers: BTreeMap<u64, SocketAddr>,
+        token: String,
+        store: Store,
+        allow_remote: bool,
+    ) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -101,6 +108,8 @@ impl Network {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             client,
+            store,
+            allow_remote,
             peers,
             token: token.into(),
         })
@@ -117,13 +126,19 @@ impl RaftNetworkFactory<Types> for Network {
     type Network = Peer;
 
     async fn new_client(&mut self, target: u64, _node: &BasicNode) -> Peer {
-        // Never send the credential to an address supplied over RPC.
+        // Ignore the address carried in RPC metadata. Only local configuration
+        // and applied, administrator-approved directory entries are trusted.
+        let address = match self.peers.get(&target) {
+            Some(address) => Some(*address),
+            None => directory::load(&self.store)
+                .await
+                .ok()
+                .and_then(|book| book.get(&target).map(|entry| entry.address))
+                .filter(|a| self.allow_remote || a.ip().is_loopback()),
+        };
         Peer {
             client: self.client.clone(),
-            base: self
-                .peers
-                .get(&target)
-                .map(|addr| format!("http://{addr}/raft/{target}")),
+            base: address.map(|addr| format!("http://{addr}/raft/{target}")),
             token: self.token.clone(),
         }
     }

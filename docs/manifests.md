@@ -111,6 +111,9 @@ alphanumeric. Workload names are unique within an App, ignoring ASCII case.
 | `kind` | `service` by default. Also `stateful`, `worker` or `job`. Jobs here run under the service controller |
 | `depends_on` | Names of prerequisites |
 | `node` | Target node name |
+| `candidates` | Restrict placement to an ordered list of eligible nodes. A pinned node must be in this list when it is nonempty |
+| `external_volumes` | Named volume sources to use verbatim across deployments. Exclude host paths. Other names are scoped by the controller |
+| `health` | Optional startup, readiness and liveness probes. Omit all legacy `health_*` fields when using phases |
 | `host` | DNS host name |
 | `path`, `port` | HTTP route prefix and upstream TCP port. A nonempty path requires a host and a nonzero port |
 | `health_port`, `health_timeout_secs` | TCP or HTTP readiness port and probe timeout in seconds. The maximum timeout is 300 seconds. Omit the port for exec probes |
@@ -123,7 +126,7 @@ alphanumeric. Workload names are unique within an App, ignoring ASCII case.
 | Field inside spec | Meaning |
 | --- | --- |
 | `runtime` | `docker` by default. Also `podman`, `containerd`, `process`, `firecracker`, `systemd` or `windows-service` |
-| `image` | Container image or the absolute path to a Firecracker VM JSON configuration |
+| `image` | Container image or an absolute Firecracker VM JSON path, optionally suffixed with `@sha256:<hex>`. Declare `cpu_millis` and `memory_bytes` sufficient for the VM. See [runtime requirements](drivers.md) |
 | `command` | An argument array. Host process and service drivers require an executable as the first element |
 | `health_path` | HTTP readiness path beginning with a slash. Requires workload `health_port`. Omit the path to use a plain TCP probe |
 | `health_exec` | Readiness command as an argument array for Docker, Podman, containerd or process. Incompatible with `health_port` and `health_path` |
@@ -135,6 +138,28 @@ alphanumeric. Workload names are unique within an App, ignoring ASCII case.
 
 Short-form service tables place workload and spec fields at the same level.
 
+The following service tries the listed nodes in order when placement scores
+are equal. The startup probe uses TCP and the readiness probe uses HTTP. An
+exec probe accepts an argument array instead of a port and path.
+
+```toml
+name = "shop"
+[service.web]
+image = "nginx:alpine"
+candidates = ["server-a", "server-b"]
+[service.web.health.startup]
+port = 80
+start_period_ms = 5000
+[service.web.health.readiness]
+port = 80
+path = "/"
+interval_ms = 3000
+timeout_ms = 2000
+retries = 3
+[service.web.health.liveness]
+exec = ["nginx", "-t"]
+```
+
 ## Container options
 
 Docker and Podman accept the following fields under `spec.container`. The
@@ -144,12 +169,14 @@ host paths for mounts.
 | Field | Meaning |
 | --- | --- |
 | `network_mode` | Runtime network name or mode. The network must already exist. Modes `host` and `none` forbid published ports |
+| `additional_networks` | Additional pre-existing networks. Multiple attachments require distinct user-defined networks, including the primary `network_mode` |
+| `labels` | String map passed to the runtime. The `orch.io/` prefix is reserved for worker-managed labels |
 | `privileged` | Defaults to false. Enabling this grants broad host access. Use only for trusted services on appropriate workers |
 | `read_only` | List of volume **source** keys to mount read-only |
 | `udp_ports` | Map of host UDP ports to guest UDP ports |
 | `host_ips` | Map of published host ports to IPv4 or IPv6 addresses without brackets. TCP and UDP on the same port share an address |
 
-In short form, put `network_mode`, `privileged` and `read_only` directly
+In short form, put `network_mode`, `additional_networks`, `labels`, `privileged` and `read_only` directly
 in the service table. Encode the address and protocol in each port string.
 TCP is the default. Include brackets around IPv6 addresses in these strings.
 Bind to loopback if only local clients need access. An omitted address may
@@ -184,8 +211,8 @@ container:
 A YAML document with top-level `services` uses the Compose importer. Specify
 a project `name` and an `image` for every service. Supported optional service
 keys are `command` (list), `working_dir`, `depends_on` (list), `environment`
-(string map or list of KEY=VALUE), quoted `cpus` and `mem_limit` values,
-`restart`, `network_mode`, `privileged`, `ports` (same syntax as short form)
+(string map or list of KEY=VALUE), `cpus`, `mem_limit`, `labels`, `deploy`,
+`restart`, `network_mode`, `networks`, `privileged`, `ports` (same syntax as short form)
 and `volumes` (SOURCE:/target with optional `:ro` or `:rw`).
 
 The importer maps `restart: "no"` to `never`, preserves `always` and
@@ -193,13 +220,44 @@ The importer maps `restart: "no"` to `never`, preserves `always` and
 `restart` uses the orch service default of `always`. Set `restart: "no"`
 explicitly to disable restarts.
 
-Declare named volumes at the top level. By default, the imported volume name
-is PROJECT_NAME, where PROJECT is the App name and NAME is the volume key.
-Set its explicit `name` to use a different volume name. Bind mount sources
-must be absolute paths on the worker. The importer rejects relative paths,
-other mount options, environment inheritance, nested variable expansion, build
-steps, network definitions and unsupported options. It does not create a Compose
-project network or resolve service names through Compose.
+Declare named volumes at the top level. By default, the importer builds a
+logical name from the project and volume keys, such as `shop_data`. Use
+`orch get volumes` to see the physical name. An explicit volume `name` or
+`external: true` opts into sharing that exact name across apps. Provision
+external volumes before deploying. Bind mounts require absolute worker paths.
+The importer rejects relative paths, other mount options, environment
+inheritance, nested variable expansion, build steps and unsupported options.
+
+```yaml
+name: shop
+networks:
+  edge: {name: shop-edge, external: true}
+  private: {name: shop-backend, external: true}
+services:
+  web:
+    image: nginx:alpine
+    networks: [edge, private]
+    labels: ["team=store"]
+    deploy:
+      labels: {stage: test}
+      resources:
+        limits: {cpus: "1.5", memory: 512M}
+        reservations: {cpus: "0.5", memory: 128M}
+```
+
+- orch uses one CPU and memory budget for scheduling and container runtime
+  limits. For each resource it uses the limit when present, otherwise the
+  reservation. Service-level `cpus` and `mem_limit` must agree with any
+  corresponding `deploy.resources.limits` values. The example requests
+  1500 millicores and 536870912 bytes.
+- Service and deploy labels accept maps and lists. Nonempty service labels
+  take precedence over matching deploy labels.
+- Choose `network_mode` or `networks`. Declare referenced network keys at the
+  top level. orch sorts keys, resolves each explicit `name` or uses its key,
+  and attaches each network at launch. The first becomes `network_mode`.
+  A declared `default` network applies when neither selector is present.
+  Network provisioning and per-service aliases are outside the importer's
+  scope. Prepare the named networks on each target worker.
 
 ## Editor integration
 
@@ -210,3 +268,11 @@ The server validates the current buffer with the CLI parser, including unsaved
 edits. Variables without defaults require a value at the CLI and appear as
 missing in the editor. Closing a document clears diagnostics. Whole-App
 errors without a line number point to the first line.
+
+In a `.orch` file, use the document outline to find services and fold TOML
+tables. Select a service name in a table header or a `depends_on` array to
+find its definition, list references or rename it in the current document.
+Rename updates nested tables and dependency names, leaving comments,
+commands and environment values untouched. The editor checks the resulting
+manifest before it offers the edit. Quick fixes can correct a misspelled
+field or dependency when one close match makes the document valid.

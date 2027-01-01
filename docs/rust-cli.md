@@ -39,7 +39,8 @@ the right toolchain, dependencies and sandbox capability first.
 ```sh
 orch run --os linux --arch amd64 --toolchain rust --cpu 2 --memory 4Gi --timeout 600 -- cargo test --offline
 orch run --detach --artifact coverage.out -- go test -coverprofile=coverage.out ./...
-orch jobs --json
+orch jobs --json --limit 50
+orch get jobs --after LAST_JOB_ID --limit 50
 orch get job JOB_ID
 orch logs JOB_ID --offset 0
 orch wait JOB_ID
@@ -54,6 +55,8 @@ orch cancel OTHER_JOB_ID
   MiB. Runtime timeout is in seconds (1–86400) and excludes queue time.
 - `--key` sets an idempotency key. Retry with the same key only for identical
   inputs. Keep the returned job ID to resume inspection after disconnecting.
+- Job lists default to 100 records, newest first. Page sizes range from 1 to 500.
+  Records, artifacts, logs and idempotency keys expire 30 days after completion.
 - `--artifact` accepts a relative path using forward slashes and can be repeated.
   Download to a new output directory. Existing directories are never overwritten.
 - Ctrl+C during an attached run requests cancellation. Ctrl+C during `wait`
@@ -67,6 +70,13 @@ orch cancel OTHER_JOB_ID
   cancelled jobs 130, and unknown outcomes or client errors 125. An error
   without a nonzero workload exit code returns 1. Inspect the status field to
   distinguish a workload returning one of these numbers from a control error.
+
+The first worker heartbeat authorizes a reserved job to run. A disconnected
+running job becomes `unknown` and retains its allocation until the original
+attempt reports back. If the Worker has been permanently lost, first verify
+that execution has ended. An administrator can then use
+`orch confirm-stopped JOB_ID --node NAME --reason "host retired" --confirmed`.
+This records the reason and releases the reservation. The result remains unknown.
 
 ## Services and operations
 
@@ -99,10 +109,22 @@ orch raft members
 
 Use `orch start APP`, `stop`, `restart`, `rollback`, `migrate APP --to NODE`,
 `failover`, `rebalance` and `delete` to change a service. The same operations
-are available under `orch stack`. Add `--workload WORKLOAD` to limit `start`,
-`stop`, `restart`, `migrate`, `failover` or `rebalance` to a single workload.
-For example, `orch stack migrate APP --workload WORKLOAD --to NODE` moves the
-selected workload. Check persistent data placement before moving workloads.
+are available under `orch stack`. Repeat `--workload` to limit `start`, `stop`,
+`restart`, `migrate`, `failover` or `rebalance` to a set of workloads.
+
+```sh
+orch stack migrate shop --workload api --workload web --to node-b
+```
+
+The server checks the entire selection and commits one plan before stopping
+dependents and then their dependencies. Startup follows dependency order.
+Repeated names count once. The HTTP equivalent is a POST to
+`/api/v1/apps/shop/migrate` with
+`{"workloads":["api","web"],"target":"node-b"}`.
+Omit `workloads` for an app-wide operation. Empty arrays are rejected.
+Failover accepts only failed workloads and returns an error when none failed.
+Check persistent data placement before moving workloads. A runtime failure
+after the plan is committed can leave some workloads pending reconciliation.
 The CLI returns a nonzero exit code for degraded service views.
 
 `watch` prints one JSON snapshot per line. Its default resource is events,
@@ -114,7 +136,7 @@ Use `orch host-dns plan` to preview local resolver changes before installation.
 
 Use `--namespace qa`, `-n qa` or `ORCH_NAMESPACE=qa` to group service keys.
 The flag takes precedence over the environment variable. Without either,
-the CLI keeps original names and lists services across all namespaces.
+individual operations use the `default` namespace and lists span all namespaces.
 
 ```sh
 orch -n qa parse -f examples/quick-start.orch
@@ -125,17 +147,22 @@ orch -n qa logs APP --workload WORKLOAD
 orch -n qa stack restart APP --workload WORKLOAD
 ```
 
-Supply the original app name with the flag. For example, `db` becomes
-`db.qa`, and the named volume `data` becomes `qa.data`. Host paths, mount
-targets and workload names stay unchanged. Use ASCII letters, digits, hyphens
-or underscores, starting with a letter or digit. An app may have multiple
-dot-separated components. The namespace has one component. The complete
-`APP.NAMESPACE` key can use up to 48 characters. Offline parsing and Compose
-import print the qualified manifest. Omit the namespace when applying an
-already qualified manifest to avoid adding it twice.
+Supply the original app name with the flag. HTTP clients pass the namespace
+separately, for example `GET /api/v1/apps/db?namespace=qa`. The server returns
+`name` and `namespace` separately and scopes ordinary named volumes to the app.
+Offline parsing and Compose import preserve manifest names. Select the
+namespace again when applying the resulting manifest.
+
+Each label starts with an ASCII letter or digit and may contain letters,
+digits, hyphens or underscores. The namespace has one label of up to 46
+characters. The app can contain several labels separated by dots.
+The combined DNS key has a 48-character limit. With the default DNS zone,
+workload `pg` in app `db` in namespace `qa` uses `pg.db.qa.orch`.
+In the default namespace, a single-label app uses `pg.db.orch`, while a
+dotted app named `db.qa` uses `pg.db.qa.default.orch`. The two applications
+remain distinct when you apply, inspect or delete them.
 
 Namespaces provide logical grouping only. The server applies the same
-authorization across namespaces. The CLI filters app, workload, assignment,
-volume and event lists locally. Namespaced route lists display hosts ending in
-`.NAMESPACE.orch` because route records omit the owning app. Omit the namespace
-to see custom ingress hosts. Compute jobs and nodes remain cluster-wide.
+authorization across namespaces. It filters apps, workloads, assignments,
+volumes, events and routes by ownership, including custom ingress hosts.
+Compute jobs and nodes remain cluster-wide.

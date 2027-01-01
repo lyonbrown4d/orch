@@ -1,5 +1,7 @@
 //! Container validation, shared inspection and Docker/Podman lifecycle.
 mod cri;
+mod image;
+mod metadata;
 mod resolver;
 #[cfg(test)]
 mod tests;
@@ -14,6 +16,7 @@ use resolver::Resolver;
 use std::{collections::BTreeSet, io::Write, path::Path, process::Command, time::Instant};
 
 pub(super) fn validate_options(s: &Spec) -> Outcome<()> {
+    metadata::validate(s)?;
     let opts = &s.container;
     let mode = opts.network_mode.as_str();
     if s.runtime == "containerd" && (opts.privileged || !mode.is_empty()) {
@@ -143,6 +146,12 @@ fn launch(n: &str, s: &Spec) -> Command {
     if !s.container.network_mode.is_empty() {
         cmd.args(["--network", &s.container.network_mode]);
     }
+    for network in &s.container.additional_networks {
+        cmd.args(["--network", network]);
+    }
+    for (key, value) in &s.container.labels {
+        cmd.args(["--label", &format!("{key}={value}")]);
+    }
     if s.container.privileged {
         cmd.arg("--privileged");
     }
@@ -190,13 +199,14 @@ fn launch(n: &str, s: &Spec) -> Command {
     cmd
 }
 
-pub(super) fn start(n: &str, s: &Spec, app: &str) -> Outcome<()> {
-    let resolver = Resolver::from_env(app)?;
+pub(super) fn start(n: &str, s: &Spec, app: &str, zone: &str) -> Outcome<()> {
+    let resolver = Resolver::from_env(app, zone)?;
+    let mut cmd = launch(n, s);
+    let image = image::prepare(&mut cmd, s, run)?;
     if let Some(id) = managed(n, s)? {
         // Never delete a running instance if a concurrent start won the race.
         remove(&id, s)?;
     }
-    let mut cmd = launch(n, s);
     if let Some(dns) = resolver {
         dns.apply(&mut cmd);
     }
@@ -208,7 +218,8 @@ pub(super) fn start(n: &str, s: &Spec, app: &str) -> Outcome<()> {
         env.flush().map_err(err)?;
         cmd.arg("--env-file").arg(env.path());
     }
-    run(cmd.arg(&s.image).args(s.command.iter().skip(1)))?;
+    run(cmd.arg(&image).args(s.command.iter().skip(1)))?;
+    tracing::info!(service = n, runtime = %s.runtime, %image, "started container");
     Ok(())
 }
 
@@ -220,11 +231,17 @@ pub(super) fn address(n: &str, s: &Spec) -> Outcome<String> {
         cri::address(n)?
     } else {
         let id = managed(n, s)?.ok_or("container not found")?;
-        inspect_id(
-            &id,
-            s,
-            "{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}",
-        )?
+        if s.container.additional_networks.is_empty() {
+            inspect_id(
+                &id,
+                s,
+                "{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}",
+            )?
+        } else {
+            // A map traversal can return an unrelated network before the primary.
+            let networks = inspect_id(&id, s, "{{json .NetworkSettings.Networks}}")?;
+            metadata::primary_address(&networks, &s.container.network_mode)?
+        }
     };
     raw.split_whitespace()
         .find_map(|x| x.parse::<std::net::IpAddr>().ok())

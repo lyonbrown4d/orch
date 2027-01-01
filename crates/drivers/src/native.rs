@@ -3,8 +3,6 @@
 use crate::winproc;
 use crate::{Outcome, Spec, command::tail, err};
 use serde::{Deserialize, Serialize};
-#[cfg(not(windows))]
-use std::time::Instant;
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -13,11 +11,14 @@ use std::{
     time::Duration,
 };
 
+pub(crate) mod firecracker;
 #[cfg(test)]
 mod tests;
+#[cfg(not(windows))]
+mod unix;
 
 #[cfg(not(windows))]
-use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, Signal, System};
+use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub(super) struct Identity {
@@ -109,12 +110,18 @@ pub(super) fn running(n: &str, root: &Path) -> Outcome<bool> {
 }
 
 pub(super) fn start(n: &str, s: &Spec, root: &Path) -> Outcome<()> {
-    let mut cmd = if s.runtime == "firecracker" {
+    let config = if s.runtime == "firecracker" {
         if !cfg!(target_os = "linux") {
             return Err("Firecracker requires Linux with KVM".into());
         }
+        Some(firecracker::snapshot(s, root)?)
+    } else {
+        None
+    };
+    let mut cmd = if let Some(path) = &config {
         let mut cmd = Command::new("firecracker");
-        cmd.args(["--no-api", "--config-file", &s.image]);
+        cmd.args(["--no-api", "--config-file"])
+            .arg(path.as_os_str());
         cmd
     } else {
         let mut cmd = Command::new(&s.command[0]);
@@ -141,6 +148,9 @@ pub(super) fn start(n: &str, s: &Spec, root: &Path) -> Outcome<()> {
         .map_err(|e| format!("start {n}: {e}"))?;
     let save = (|| {
         let pid = child.id();
+        #[cfg(windows)]
+        let identity = winproc::child_identity(&child);
+        #[cfg(not(windows))]
         let identity = current(pid);
         let saved = if child.try_wait().map_err(err)?.is_some() {
             // Even a command that exits before identification has a result.
@@ -169,6 +179,8 @@ pub(super) fn start(n: &str, s: &Spec, root: &Path) -> Outcome<()> {
         if let Ok(status) = child.wait() {
             let _ = exit.write_all(&status.code().unwrap_or(-1).to_le_bytes());
         }
+        // The child opens its configuration asynchronously after spawn.
+        drop(config);
     });
     Ok(())
 }
@@ -196,34 +208,13 @@ pub(super) fn stop(n: &str, root: &Path) -> Outcome<()> {
         #[cfg(windows)]
         winproc::stop(&saved)?;
         #[cfg(not(windows))]
-        stop_unix(n, &saved)?;
+        unix::stop(n, &saved, Duration::from_secs(10))?;
     }
     fs::remove_file(file).map_err(err)?;
     match fs::remove_file(root.join(format!("{n}.exit"))) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err(e)),
         _ => Ok(()),
     }
-}
-
-#[cfg(not(windows))]
-fn stop_unix(n: &str, saved: &Identity) -> Outcome<()> {
-    let system = lookup(saved.pid);
-    if identity(&system, saved.pid)?.as_ref() == Some(saved) {
-        let proc = system
-            .process(Pid::from_u32(saved.pid))
-            .ok_or("process not found")?;
-        if !proc.kill_with(Signal::Term).unwrap_or_else(|| proc.kill()) && is_alive(saved)? {
-            return Err(format!("failed to terminate {n}"));
-        }
-        let begin = Instant::now();
-        while is_alive(saved)? {
-            if begin.elapsed() > Duration::from_secs(10) {
-                return Err(format!("{n} did not exit before deadline"));
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn logs(n: &str, root: &Path, lines: usize) -> Outcome<String> {

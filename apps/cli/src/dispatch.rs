@@ -16,7 +16,7 @@ fn service(api: &Api, action: Action) -> Result<Value> {
         Action::Delete { name } => (
             Scope {
                 name,
-                workload: None,
+                workload: Vec::new(),
             },
             "delete",
             None,
@@ -24,7 +24,7 @@ fn service(api: &Api, action: Action) -> Result<Value> {
         Action::Rollback { name } => (
             Scope {
                 name,
-                workload: None,
+                workload: Vec::new(),
             },
             "rollback",
             None,
@@ -33,11 +33,11 @@ fn service(api: &Api, action: Action) -> Result<Value> {
         Action::Failover { scope, to } => (scope, "failover", to),
         Action::Rebalance(scope) => (scope, "rebalance", None),
     };
-    let body = target.map_or_else(|| json!({}), |t| json!({"target":t}));
-    let request = match workload {
-        Some(workload) => api.request(Method::POST, &["workloads", &name, &workload, verb])?,
-        None => api.request(Method::POST, &["apps", &name, verb])?,
-    };
+    let mut body = target.map_or_else(|| json!({}), |t| json!({"target":t}));
+    if !workload.is_empty() {
+        body["workloads"] = json!(workload);
+    }
+    let request = api.request(Method::POST, &["apps", &name, verb])?;
     send(request.json(&body))
 }
 
@@ -50,11 +50,11 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
             return Ok(0);
         }
         Command::Parse(input) | Command::Compose(Compose::Import(input)) => {
-            print_json(&namespace.qualify(input.load()?)?)?;
+            print_json(&namespace.validate(input.load()?)?)?;
             return Ok(0);
         }
         Command::Validate(input) => {
-            namespace.qualify(input.load()?)?;
+            namespace.validate(input.load()?)?;
             print_json(&json!({"valid":true}))?;
             return Ok(0);
         }
@@ -68,13 +68,13 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
         | Command::Cancel { .. }
         | Command::Artifacts { .. }
         | Command::Logs { workload: None, .. }
-        | Command::Jobs
+        | Command::Jobs(_)
         | Command::Nodes
         | Command::Diagnostics
         | Command::Runtimes
         | Command::Describe(monitor::Describe::Node { .. })
         | Command::Get(
-            Resource::Job { .. } | Resource::Jobs | Resource::Nodes | Resource::Runtimes,
+            Resource::Job { .. } | Resource::Jobs(_) | Resource::Nodes | Resource::Runtimes,
         ) => Role::Compute,
         _ => Role::Admin,
     };
@@ -82,6 +82,18 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
     let response: Value = match command {
         Command::Run(args) => return jobs::run(&api, args, json),
         Command::Wait { id } => return jobs::wait(&api, api.get(&["jobs", &id])?, None, json),
+        Command::ConfirmStopped {
+            id,
+            node,
+            reason,
+            confirmed,
+        } => send(
+            api.request(
+                Method::POST,
+                &["maintenance", "jobs", &id, "confirm-stopped"],
+            )?
+            .json(&json!({"node":node, "reason":reason, "confirmed":confirmed})),
+        )?,
         Command::Cancel { id } => {
             print_json(&jobs::cancel(&api, &id)?)?;
             return Ok(0);
@@ -127,16 +139,30 @@ pub(crate) fn execute(cli: Cli) -> Result<i32> {
         Command::Gossip(Gossip::Members) => api.get(&["gossip", "members"])?,
         Command::Raft(Raft::Status) => api.get(&["raft", "status"])?,
         Command::Raft(Raft::Members) => api.get(&["raft", "members"])?,
-        Command::Raft(Raft::AddVoter { id }) => send(
-            api.request(Method::POST, &["raft", "add-voter"])?
-                .json(&json!({"id":id})),
-        )?,
+        Command::Raft(Raft::AddVoter {
+            id,
+            address,
+            api_url,
+            authorize_only,
+        }) => {
+            let mut request = json!({"id":id,"authorize_only":authorize_only});
+            if let Some(address) = address {
+                request["address"] = json!(address);
+            }
+            if let Some(url) = api_url {
+                request["api_url"] = json!(url);
+            }
+            send(
+                api.request(Method::POST, &["raft", "add-voter"])?
+                    .json(&request),
+            )?
+        }
         Command::Raft(Raft::RemoveVoter { id }) => send(
             api.request(Method::POST, &["raft", "remove-voter"])?
                 .json(&json!({"id":id})),
         )?,
-        Command::Jobs | Command::Get(Resource::Jobs) => {
-            jobs::list(&api, json)?;
+        Command::Jobs(page) | Command::Get(Resource::Jobs(page)) => {
+            jobs::list(&api, json, page)?;
             return Ok(0);
         }
         Command::Nodes | Command::Get(Resource::Nodes) => api.get(&["nodes"])?,

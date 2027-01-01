@@ -71,14 +71,14 @@ fn cri_config(n: &str, s: &Spec, dir: &Path) -> (Value, Value) {
     (pod, container)
 }
 
-pub(crate) fn start(n: &str, s: &Spec, root: &Path, app: &str) -> Outcome<()> {
+pub(crate) fn start(n: &str, s: &Spec, root: &Path, app: &str, zone: &str) -> Outcome<()> {
     if !cfg!(target_os = "linux") {
         return Err("CRI needs Linux".into());
     }
     let dir = root.join(n);
     fs::create_dir_all(&dir).map_err(err)?;
     let (mut pod, container) = cri_config(n, s, &dir.canonicalize().map_err(err)?);
-    if let Some(dns) = Resolver::from_env(app)? {
+    if let Some(dns) = Resolver::from_env(app, zone)? {
         dns.apply_cri(&mut pod);
     }
     let mut pf = tempfile::NamedTempFile::new().map_err(err)?;

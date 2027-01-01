@@ -62,6 +62,18 @@ impl Snapshot {
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
+
+    /// Raw file bytes in a validated snapshot, without decoding the payload again.
+    pub fn byte_count(&self) -> usize {
+        self.files
+            .iter()
+            .map(|file| {
+                let len = file.data.len();
+                let padding = len - file.data.trim_end_matches('=').len();
+                base64::decoded_len_estimate(len).saturating_sub(padding)
+            })
+            .sum()
+    }
 }
 
 pub fn validate(snapshot: &Snapshot) -> Result<()> {

@@ -12,6 +12,10 @@ use std::{
 pub struct ContainerOptions {
     /// Existing network name or an engine mode such as host, bridge or none.
     pub network_mode: String,
+    /// Additional named networks joined after the primary network.
+    pub additional_networks: Vec<String>,
+    /// Operator labels. Identity labels under orch.io/ are reserved.
+    pub labels: BTreeMap<String, String>,
     pub privileged: bool,
     /// Source keys from Spec.volumes.
     pub read_only: BTreeSet<String>,
@@ -130,9 +134,7 @@ impl Spec {
         }
         match self.runtime.as_str() {
             "firecracker" => {
-                if !self.image.starts_with('/') || !self.command.is_empty() {
-                    return Err("firecracker image must specify an absolute VM JSON config path, without command".into());
-                }
+                crate::native::firecracker::validate(self)?;
             }
             "process" | "systemd" | "windows-service" => {
                 let exe = self.command.first().ok_or("missing service command")?;

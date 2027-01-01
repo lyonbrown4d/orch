@@ -45,6 +45,9 @@ pub(super) async fn health(State(s): State<Shared>) -> Json<Value> {
         "degraded": degraded,
         "dns": s.network.dns_addr,
         "ingress": s.network.ingress_addr,
+        "dns_zone": s.network.dns_zone,
+        "ingress_http": s.network.ingress_http,
+        "ingress_https": s.network.ingress_https,
     }))
 }
 
